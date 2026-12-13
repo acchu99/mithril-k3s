@@ -1,0 +1,12 @@
+base-url: "https://homelab.tailnet.ts.net:8446"
+listen-http: ":8080"
+behind-proxy: true
+cache-file: "/var/lib/ntfy/cache.db"
+cache-duration: "24h"
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+enable-login: true
+# iOS push relay (design Q1 = iOS). Only a poll-request hint (SHA-256 of topic + message id) goes to ntfy.sh;
+# message content stays here. Needs base-url above to be the URL the phone uses, and pod egress to ntfy.sh:443
+# (no NetworkPolicy in k8s/; ufw `route allow in on cni0 from 10.42.0.0/16` + flannel masquerade cover it).
+upstream-base-url: "https://ntfy.sh"

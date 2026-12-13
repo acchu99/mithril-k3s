@@ -1,0 +1,17 @@
+[Unit]
+Description=homelab: pause the lab while a game runs
+After=default.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/homelab/lab.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.local/bin/lab gamewatch
+Restart=always
+RestartSec=5
+MemoryMax=64M
+CPUQuota=10%
+Nice=5
+
+[Install]
+WantedBy=default.target

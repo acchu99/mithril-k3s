@@ -1,0 +1,142 @@
+# homelab-backup-common - shared settings and helpers for homelab-backup and homelab-restore-verify.
+# Sourced, never executed. Installed to /usr/local/libexec/homelab/homelab-backup-common (root:root 0644).
+# shellcheck shell=bash disable=SC2034  # settings below are used by the scripts that source this file
+# Everything here runs as root. Files under the lab user's home (ntfy.env, gatus-push.env) are user-writable, so
+# they are parsed (never sourced), must be regular non-symlink files owned by the user, and the URLs read from
+# them are restricted to http(s) on the in-cluster service range.
+
+LAB_USER=YOUR_USER
+MIN_FREE_GB=20
+DRIVE_REMOTE=gdrive
+DRIVE_REPO=rclone:gdrive:homelab-restic
+HOST_TAG=homelab
+TAG=homelab
+CONF=/etc/homelab/backup.env                     # optional, root-owned, no secrets
+REPO=/srv/lab/backups/restic-local
+PASS_FILE=/root/.config/homelab/restic.pass      # never in git; the operator keeps a copy off-box
+RCLONE_CONFIG=/root/.config/rclone/rclone.conf   # gdrive: remote, written once by `rclone config` (OAuth)
+RESTIC_CACHE_DIR=/var/cache/restic
+LOCK=/run/homelab/backup.lock                    # `lab off` read-locks it (M0 contract: 0644, flock -w)
+# The read-only snapshot is lab-root's (`snapshot-srv` / `snapshot-srv-cleanup`, M0): one fixed path, so restic
+# sees identical source paths every night, and only lab-root ever creates or deletes it.
+LAB_ROOT=/usr/local/libexec/homelab/lab-root
+SNAP_PARENT=/srv/.lab-snapshots
+SNAP=$SNAP_PARENT/restic
+VERIFY_DIR=/var/tmp/restic-verify                # disk-backed; /tmp is tmpfs (RAM)
+GATUS_URL=http://10.43.0.53:8080
+# Test overrides are honoured ONLY for non-root runs (never when running as root).
+if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+  [ -n "${HOMELAB_BACKUP_TEST:-}" ] || { echo "$(basename "$0"): must run as root (homelab-backup.service)" >&2; exit 1; }
+  CONF=${HB_CONF:-$CONF}; REPO=${HB_REPO:-$REPO}; PASS_FILE=${HB_PASS_FILE:-$PASS_FILE}
+  LOCK=${HB_LOCK:-$LOCK}; SNAP_PARENT=${HB_SNAP_PARENT:-$SNAP_PARENT}; SNAP=$SNAP_PARENT/restic
+  LAB_ROOT=${HB_LAB_ROOT:-$LAB_ROOT}
+  VERIFY_DIR=${HB_VERIFY_DIR:-$VERIFY_DIR}; RESTIC_CACHE_DIR=${HB_CACHE:-$RESTIC_CACHE_DIR}
+fi
+
+log() { echo "$(basename "$0"): $*"; }
+
+# load_conf: KEY=VALUE lines from $CONF, whitelisted and validated (never sourced)
+load_conf() {
+  local line k v
+  [ -r "$CONF" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in ''|'#'*) continue ;; esac
+    k=${line%%=*}; v=${line#*=}; v=${v%\"}; v=${v#\"}
+    case $k in
+      LAB_USER) [[ $v =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && LAB_USER=$v ;;
+      MIN_FREE_GB) [[ $v =~ ^[0-9]{1,4}$ ]] && MIN_FREE_GB=$v ;;
+      DRIVE_REMOTE) [[ $v =~ ^[A-Za-z0-9_-]+$ ]] && DRIVE_REMOTE=$v ;;
+      DRIVE_REPO) [[ $v =~ ^rclone:[A-Za-z0-9_-]+:[A-Za-z0-9_./-]+$ ]] && DRIVE_REPO=$v ;;
+      *) log "ignoring unknown key in $CONF: $k" ;;
+    esac
+  done <"$CONF"
+}
+
+load_conf
+HOME_U=$(getent passwd "$LAB_USER" 2>/dev/null | cut -d: -f6 || true)
+HOME_U=${HOME_U:-/home/$LAB_USER}
+USER_CONF=$HOME_U/.config/homelab
+export RESTIC_REPOSITORY=$REPO RESTIC_PASSWORD_FILE=$PASS_FILE RESTIC_CACHE_DIR RCLONE_CONFIG
+
+# user_file_ok PATH: regular file, not a symlink, owned by the lab user or root
+user_file_ok() {
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  local o; o=$(stat -c %U "$1" 2>/dev/null) || return 1
+  [ "$o" = "$LAB_USER" ] || [ "$o" = root ]
+}
+
+# env_get FILE KEY -> value of the last KEY=... line, quotes stripped (parsed, not sourced)
+env_get() {
+  user_file_ok "$1" || return 0
+  sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
+}
+
+# hdr_file VALUE : sets HDR to a 0600 temp file holding "Authorization: Bearer VALUE" (tokens never go in argv).
+# Not called in $(...): the subshell would lose HDR_FILES and the file would never be removed.
+HDR=
+HDR_FILES=()
+hdr_file() {
+  HDR=$(mktemp) || return 1
+  printf 'Authorization: Bearer %s\n' "$1" >"$HDR"
+  HDR_FILES+=("$HDR")
+}
+cleanup_hdrs() { local f; for f in "${HDR_FILES[@]:-}"; do [ -n "$f" ] && rm -f "$f"; done; HDR_FILES=(); }
+
+# notify high|low TITLE MESSAGE : ntfy via the publisher token in ~/.config/homelab/ntfy.env (same as `lab`).
+# high -> lab-alerts priority 4, low -> lab-info priority 2. Never fatal.
+notify() {
+  local topic=lab-info prio=2 url tok args
+  [ "$1" = high ] && { topic=lab-alerts; prio=4; }
+  url=$(env_get "$USER_CONF/ntfy.env" NTFY_URL); url=${url:-http://10.43.0.54}
+  tok=$(env_get "$USER_CONF/ntfy.env" NTFY_TOKEN)
+  if ! [[ $url =~ ^http://10\.43\.[0-9]{1,3}\.[0-9]{1,3}(:[0-9]{1,5})?$ ]]; then
+    log "ntfy: NTFY_URL '$url' is not an in-cluster http://10.43.x.y URL; not sending"; return 0
+  fi
+  args=(-sS --max-time 10 --proto "=http" -o /dev/null -H "Title: $2" -H "Priority: $prio" -H "Tags: floppy_disk")
+  if [ -n "$tok" ]; then hdr_file "$tok" && args+=(-H @"$HDR"); fi
+  curl "${args[@]}" --data-binary "$3" "$url/$topic" || log "ntfy publish failed (ignored)"
+  cleanup_hdrs
+}
+
+# gatus_push KEY true|false [error-word] : Gatus external-endpoint heartbeat (token in ~/.config/homelab/gatus-push.env)
+gatus_push() {
+  local tok; tok=$(env_get "$USER_CONF/gatus-push.env" GATUS_PUSH_TOKEN)
+  [ -n "$tok" ] || { log "gatus: no GATUS_PUSH_TOKEN, heartbeat skipped"; return 0; }
+  [[ ${3:-} =~ ^[A-Za-z0-9_-]*$ ]] || set -- "$1" "$2" failed
+  hdr_file "$tok" || return 0
+  curl -sS --max-time 10 --proto "=http" -o /dev/null -X POST -H @"$HDR" \
+    "$GATUS_URL/api/v1/endpoints/$1/external?success=$2&error=${3:-}" || log "gatus heartbeat failed (ignored)"
+  cleanup_hdrs
+}
+
+# take_lock SECONDS : one backup/verify at a time (`lab off` also waits on this lock)
+# The file is 0644 so the non-root `lab off` can open it for its shared-lock probe (umask is 077 here).
+take_lock() {
+  install -d -m 0755 "$(dirname "$LOCK")"
+  [ -L "$LOCK" ] && rm -f "$LOCK"
+  exec 9>>"$LOCK"
+  chmod 0644 "$LOCK"
+  flock -w "$1" 9
+}
+
+# free_gb PATH -> whole GiB available on the filesystem holding PATH
+free_gb() { df -BG --output=avail "$1" | tail -n 1 | tr -dc '0-9'; }
+
+drive_configured() {
+  [ -f "$RCLONE_CONFIG" ] && command -v rclone >/dev/null 2>&1 \
+    && rclone listremotes --config "$RCLONE_CONFIG" 2>/dev/null | grep -qx "$DRIVE_REMOTE:"
+}
+
+# snap_create : lab-root snapshot-srv (deletes a stale one first); prints nothing, fails if the path differs
+snap_create() {
+  local sp
+  sp=$("$LAB_ROOT" snapshot-srv) || return 1
+  [ "$sp" = "$SNAP" ] || { log "lab-root snapshot-srv returned '$sp', expected $SNAP"; return 1; }
+}
+
+# snap_delete : lab-root snapshot-srv-cleanup (refuses anything but a read-only btrfs subvolume at $SNAP)
+snap_delete() {
+  [ -e "$SNAP" ] || [ -L "$SNAP" ] || return 0
+  if "$LAB_ROOT" snapshot-srv-cleanup >/dev/null; then log "snapshot $SNAP deleted"
+  else log "WARN $SNAP is not a read-only subvolume: left alone"; return 1; fi
+}

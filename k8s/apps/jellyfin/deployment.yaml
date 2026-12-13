@@ -1,0 +1,147 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jellyfin
+  namespace: lab
+  labels:
+    app.kubernetes.io/name: jellyfin
+    homelab/tier: ondemand
+    homelab/ondemand-group: media
+  annotations:
+    homelab/pause-order: "10"
+spec:
+  replicas: 0                 # `lab up media` scales to 1; `lab down media` / `lab pause` back to 0
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: jellyfin
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: jellyfin
+        homelab/tier: ondemand
+        homelab/ondemand-group: media
+    spec:
+      priorityClassName: homelab-ondemand
+      terminationGracePeriodSeconds: 20
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000           # /srv/lab/jellyfin 1000:1000 0750; /srv/lab/jellyfin-media (volume `media`) readable by 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # enforce encoding.xml (no HW accel, 1 thread, throttling) on every start; see encoding.xml
+        - name: enforce-encoding
+          image: jellyfin/jellyfin:12.4
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c", "mkdir -p /config/config && cp -f /defaults/encoding.xml /config/config/encoding.xml"]
+          resources:
+            requests:
+              memory: 16Mi
+              cpu: 10m
+            limits:
+              memory: 32Mi
+              cpu: 100m
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: defaults
+              mountPath: /defaults
+              readOnly: true
+      containers:
+        - name: jellyfin
+          image: jellyfin/jellyfin:12.4
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8096
+          env:
+            - name: JELLYFIN_PublishedServerUrl
+              value: "https://homelab.tailnet.ts.net:8453"
+            - name: JELLYFIN_DATA_DIR
+              value: /config
+            - name: JELLYFIN_CONFIG_DIR
+              value: /config/config
+            - name: JELLYFIN_LOG_DIR
+              value: /config/log
+            - name: JELLYFIN_CACHE_DIR
+              value: /cache
+            - name: HOME                     # .NET wants a writable home for its own small caches
+              value: /tmp
+            - name: DOTNET_gcServer          # workstation GC: much smaller heap on a 512Mi box
+              value: "0"
+            - name: TZ
+              value: America/New_York
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: 100m
+            limits:
+              memory: 512Mi
+              cpu: 1000m
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: cache
+              mountPath: /cache
+            - name: media
+              mountPath: /media
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          hostPath:
+            path: /srv/lab/jellyfin        # library DB (SQLite) + config; pre-created with chattr +C
+            type: Directory
+        - name: media
+          hostPath:
+            # Media only (replaceable, never backed up); /config (library DB + config) lives in /srv/lab/jellyfin.
+            # Media may live on a separate disk: mount or bind it at /srv/lab/jellyfin-media. See README.md.
+            path: /srv/lab/jellyfin-media
+            type: Directory
+        - name: cache
+          emptyDir:
+            sizeLimit: 2Gi                 # images + any (throttled) transcode segments; evicted, never fills the disk
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: defaults
+          configMap:
+            name: jellyfin-defaults

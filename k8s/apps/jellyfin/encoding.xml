@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Jellyfin server encoding options, ENFORCED: an initContainer copies this over /config/config/encoding.xml on every
+  pod start, so changes made in Dashboard > Playback do not survive a restart.
+  Why: a 1080p software transcode needs ~6-7 cores and homelab.slice allows 200% CPU; there is no GPU runtime in k3s.
+  So: no hardware acceleration, 1 encoder thread, throttling on, no HEVC/AV1 encoding, no tone mapping. The real
+  guard is per user (EnableVideoPlaybackTranscoding/EnableAudioPlaybackTranscoding = false, see README.md); this
+  file only makes an accidental transcode as cheap as possible. Fields not listed keep Jellyfin's defaults.
+-->
+<EncodingOptions xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <EncodingThreadCount>1</EncodingThreadCount>
+  <TranscodingTempPath>/cache/transcodes</TranscodingTempPath>
+  <EnableFallbackFont>false</EnableFallbackFont>
+  <EnableAudioVbr>false</EnableAudioVbr>
+  <DownMixAudioBoost>2</DownMixAudioBoost>
+  <MaxMuxingQueueSize>2048</MaxMuxingQueueSize>
+  <EnableThrottling>true</EnableThrottling>
+  <ThrottleDelaySeconds>60</ThrottleDelaySeconds>
+  <EnableSegmentDeletion>true</EnableSegmentDeletion>
+  <SegmentKeepSeconds>120</SegmentKeepSeconds>
+  <HardwareAccelerationType>none</HardwareAccelerationType>
+  <EnableTonemapping>false</EnableTonemapping>
+  <EnableVppTonemapping>false</EnableVppTonemapping>
+  <EnableVideoToolboxTonemapping>false</EnableVideoToolboxTonemapping>
+  <H264Crf>28</H264Crf>
+  <H265Crf>30</H265Crf>
+  <EncoderPreset>veryfast</EncoderPreset>
+  <EnableHardwareEncoding>false</EnableHardwareEncoding>
+  <AllowHevcEncoding>false</AllowHevcEncoding>
+  <AllowAv1Encoding>false</AllowAv1Encoding>
+  <EnableSubtitleExtraction>false</EnableSubtitleExtraction>
+  <HardwareDecodingCodecs />
+  <AllowOnDemandMetadataBasedKeyframeExtractionForExtensions />
+</EncodingOptions>

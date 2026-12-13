@@ -1,0 +1,13 @@
+[Unit]
+Description=homelab: Beszel agent (WebSocket mode to the hub)
+ConditionPathExists=%h/.config/homelab/beszel-agent.env
+
+[Service]
+EnvironmentFile=%h/.config/homelab/beszel-agent.env
+ExecStart=%h/.local/lib/homelab/beszel-agent
+Restart=on-failure
+RestartSec=10
+MemoryMax=64M
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,64 @@
+# Caddy edge proxy (M3). Plain HTTP inside the cluster: tailscale serve terminates TLS and proxies here.
+#   :8080  Glance   (tailscale serve :443  -> 10.43.0.59:8080)  forward_auth via Authelia
+#   :8081  Headlamp (tailscale serve :8447 -> 10.43.0.59:8081)  NO forward_auth; optional
+#   :8082  /healthz for kubelet probes and Gatus
+# tailscale serve does not reliably pass the original host:port, so X-Forwarded-Host is HARDCODED per listener
+# (:443 has no port suffix). Authelia builds the post-login redirect from it.
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		trusted_proxies static private_ranges
+	}
+	log {
+		output stdout
+		format console
+		level WARN
+	}
+}
+
+(strip_authelia_cookie) {
+	# the session cookie is host-scoped, so the browser sends it to every port; upstreams never need it
+	header_up Cookie "authelia_session=[^;]*;?[ ]*" ""
+}
+
+:8080 {
+	# a client must never be able to inject identity headers; copy_headers below sets them from Authelia only
+	request_header -Remote-User
+	request_header -Remote-Groups
+	request_header -Remote-Email
+	request_header -Remote-Name
+
+	forward_auth 10.43.0.58:9091 {
+		uri /api/authz/forward-auth
+		header_up X-Forwarded-Host "homelab.tailnet.ts.net"
+		header_up X-Forwarded-Proto "https"
+		copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+	}
+
+	reverse_proxy 10.43.0.50:8080 {
+		header_up X-Forwarded-Host "homelab.tailnet.ts.net"
+		header_up X-Forwarded-Proto "https"
+		import strip_authelia_cookie
+	}
+}
+
+:8081 {
+	# Headlamp keeps its own auth (k8s token, or Authelia OIDC when oidc.yml is on). WebSockets pass through.
+	reverse_proxy 10.43.0.55:4466 {
+		header_up X-Forwarded-Host "homelab.tailnet.ts.net:8447"
+		header_up X-Forwarded-Proto "https"
+		import strip_authelia_cookie
+		flush_interval -1
+	}
+}
+
+:8082 {
+	handle /healthz {
+		respond "ok" 200
+	}
+	handle {
+		respond 404
+	}
+}

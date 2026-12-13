@@ -1,0 +1,11 @@
+# Managed by homelab admin/admin-setup.sh - narrow rules for the `lab` CLI.
+# `slice` takes exactly one fixed profile; each allowed argument list is spelled out (sudo matches args exactly).
+# snapshot-srv/snapshot-srv-cleanup are NOT here: only the root backup service (M4) calls them.
+Cmnd_Alias LAB_ROOT = /usr/local/libexec/homelab/lab-root limits-apply, \
+                      /usr/local/libexec/homelab/lab-root limits-set-runtime, \
+                      /usr/local/libexec/homelab/lab-root limits-set-persist, \
+                      /usr/local/libexec/homelab/lab-root k3s-start, \
+                      /usr/local/libexec/homelab/lab-root k3s-stop, \
+                      /usr/local/libexec/homelab/lab-root slice paused, \
+                      /usr/local/libexec/homelab/lab-root slice active
+labuser ALL=(root) NOPASSWD: LAB_ROOT

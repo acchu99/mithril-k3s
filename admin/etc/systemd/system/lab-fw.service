@@ -1,0 +1,12 @@
+[Unit]
+Description=homelab: early DROP for forwarded traffic to the pod/service CIDRs and lab0
+DefaultDependencies=no
+After=network-pre.target
+Before=network.target k3s.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/nft -f /etc/homelab/lab-fw.nft
+ExecStop=-/usr/bin/nft delete table inet lab_fw
+[Install]
+WantedBy=multi-user.target

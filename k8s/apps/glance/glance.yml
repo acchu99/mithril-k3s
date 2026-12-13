@@ -1,0 +1,43 @@
+server:
+  port: 8080
+pages:
+  - name: Lab
+    columns:
+      - size: small
+        widgets:
+          - type: bookmarks
+            title: Links
+            groups:
+              - title: Public (Cloudflare Access)
+                links:
+                  - {title: Glance, url: "https://home.example.com/"}
+                  - {title: Open WebUI, url: "https://chat.example.com/"}
+                  - {title: Gatus, url: "https://status.example.com/"}
+                  - {title: Gitea, url: "https://git.example.com/"}
+                  - {title: Jellyfin, url: "https://media.example.com/"}
+              - title: Tailnet-only
+                links:
+                  - {title: Beszel, url: "https://homelab.tailnet.ts.net:8444/"}
+                  - {title: ntfy, url: "https://homelab.tailnet.ts.net:8446/"}
+                  - {title: Headlamp, url: "https://homelab.tailnet.ts.net:8447/"}
+                  - {title: AdGuard, url: "https://homelab.tailnet.ts.net:8450/"}
+                  - {title: Grafana, url: "https://homelab.tailnet.ts.net:8451/"}
+                  - {title: Vaultwarden, url: "https://homelab.tailnet.ts.net:8452/"}
+                  - {title: Tailscale machines, url: "https://login.tailscale.com/admin/machines"}
+          - type: html
+            source: |
+              <p>Open WebUI, Headlamp and Gitea are paused while a game runs. Jellyfin and Grafana are on-demand (replicas 0 by default). They may show down normally.</p>
+      - size: full
+        widgets:
+          - type: monitor
+            cache: 1m
+            title: Lab apps
+            sites:
+              - {title: Glance, url: "https://home.example.com/", check-url: "http://glance.lab.svc.cluster.local:8080/"}
+              - {title: Open WebUI, url: "https://chat.example.com/", check-url: "http://open-webui.ai.svc.cluster.local:8080/health"}
+              - {title: Beszel, url: "https://homelab.tailnet.ts.net:8444/", check-url: "http://beszel.lab.svc.cluster.local:8090/api/health"}
+              - {title: Gatus, url: "https://status.example.com/", check-url: "http://gatus.lab.svc.cluster.local:8080/health"}
+              - {title: ntfy, url: "https://homelab.tailnet.ts.net:8446/", check-url: "http://ntfy.lab.svc.cluster.local/v1/health"}
+              - {title: Headlamp, url: "https://homelab.tailnet.ts.net:8447/", check-url: "http://headlamp.lab.svc.cluster.local:4466/"}
+              - {title: Gitea, url: "https://git.example.com/", check-url: "http://10.43.0.57:3000/api/healthz"}
+              - {title: Jellyfin, url: "https://media.example.com/", check-url: "http://10.43.0.63:8096/health"}

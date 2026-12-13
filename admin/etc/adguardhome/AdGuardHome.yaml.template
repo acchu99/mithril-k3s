@@ -1,0 +1,165 @@
+# AdGuard Home - tailnet-only DNS for homelab (M5). TEMPLATE, installed ONCE by admin-setup.sh (step 20) to
+# /srv/lab/adguardhome/AdGuardHome.yaml (root:root 0600) only if that file does not exist yet, with @TS_IP@
+# rendered from admin/versions.env; AdGuard rewrites the file itself afterwards (UI changes, schema migrations),
+# so it is never overwritten (and admin-undo never deletes it).
+# Unit: adguardhome.service drop-in (After/Wants=tailscaled, waits for @TS_IP@ on tailscale0, -w /srv/lab/adguardhome
+# -c /srv/lab/adguardhome/AdGuardHome.yaml, homelab.slice, OOMScoreAdjust=-300).
+#
+# No credentials in here: `users: []`. While it is empty the UI has no login, which is why it binds to 127.0.0.1
+# only and `tailscale serve :8450` is added only once a user exists: `lab bootstrap` writes a name + bcrypt hash to
+# ~/.config/homelab/adguard-user.env, and the next `sudo ./admin-setup.sh` puts it in place of `users: []`.
+#
+# Loop prevention: upstreams are explicit DoH/DoT resolvers; never 127.0.0.53 (systemd-resolved -> Tailscale
+# MagicDNS -> split DNS home.arpa -> back here). Private PTR lookups are answered locally, and every
+# *.home.arpa name without a rewrite gets NXDOMAIN here (user_rules), so home.arpa never leaves this box.
+http:
+  pprof:
+    port: 6060
+    enabled: false
+  address: 127.0.0.1:3000
+  session_ttl: 168h
+users: []
+auth_attempts: 5
+block_auth_min: 15
+http_proxy: ""
+language: en
+theme: auto
+dns:
+  bind_hosts:
+    - @TS_IP@
+  port: 53
+  anonymize_client_ip: false
+  ratelimit: 50
+  ratelimit_subnet_len_ipv4: 24
+  ratelimit_subnet_len_ipv6: 56
+  ratelimit_whitelist: []
+  refuse_any: true
+  upstream_dns:
+    - https://dns.cloudflare.com/dns-query
+    - https://dns.quad9.net/dns-query
+    - tls://dns.quad9.net
+  upstream_dns_file: ""
+  # plain-DNS IPs used ONLY to resolve the DoH/DoT hostnames above
+  bootstrap_dns:
+    - 1.1.1.1
+    - 1.0.0.1
+    - 9.9.9.9
+    - 149.112.112.112
+  fallback_dns: []
+  upstream_mode: load_balance
+  fastest_timeout: 1s
+  allowed_clients: []
+  disallowed_clients: []
+  blocked_hosts:
+    - version.bind
+    - id.server
+    - hostname.bind
+  trusted_proxies:
+    - 127.0.0.0/8
+    - ::1/128
+  cache_enabled: true
+  cache_size: 4194304
+  cache_ttl_min: 0
+  cache_ttl_max: 0
+  cache_optimistic: false
+  bogus_nxdomain: []
+  aaaa_disabled: false
+  enable_dnssec: true
+  edns_client_subnet:
+    custom_ip: ""
+    enabled: false
+    use_custom: false
+  max_goroutines: 300
+  handle_ddr: true
+  ipset: []
+  ipset_file: ""
+  bootstrap_prefer_ipv6: false
+  upstream_timeout: 10s
+  private_networks: []
+  # reverse lookups for private ranges never go to 127.0.0.53 (loop) nor upstream: answered locally (NXDOMAIN)
+  use_private_ptr_resolvers: false
+  local_ptr_upstreams: []
+  use_dns64: false
+  dns64_prefixes: []
+  serve_http3: false
+  use_http3_upstreams: false
+  serve_plain_dns: true
+  hostsfile_enabled: false
+tls:
+  enabled: false
+querylog:
+  dir_path: ""
+  ignored: []
+  interval: 24h          # short retention: small file, little personal history on disk
+  size_memory: 1000
+  enabled: true
+  file_enabled: true
+statistics:
+  dir_path: ""
+  ignored: []
+  interval: 24h
+  enabled: true
+filters:
+  - enabled: true
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+    name: AdGuard DNS filter
+    id: 1
+whitelist_filters: []
+user_rules:
+  # authoritative-ish home.arpa: anything not matched by a rewrite below is NXDOMAIN locally (never forwarded).
+  # Rewrites (filtering.rewrites) are evaluated before these rules, so listed names still resolve.
+  - '||home.arpa^$dnsrewrite=NXDOMAIN'
+dhcp:
+  enabled: false
+filtering:
+  blocking_ipv4: ""
+  blocking_ipv6: ""
+  blocked_services:
+    schedule:
+      time_zone: America/New_York
+    ids: []
+  protection_disabled_until: null
+  safe_search:
+    enabled: false
+  blocking_mode: default
+  parental_block_host: family-block.dns.adguard.com
+  safebrowsing_block_host: standard-block.dns.adguard.com
+  # placeholders: the laptop's tailnet IP. Add one line per name; keep them under home.arpa.
+  rewrites:
+    - domain: homelab.home.arpa
+      answer: @TS_IP@
+    - domain: lab.home.arpa
+      answer: @TS_IP@
+  safe_fs_patterns: []
+  safebrowsing_cache_size: 1048576
+  safesearch_cache_size: 1048576
+  parental_cache_size: 1048576
+  cache_time: 30
+  filters_update_interval: 24
+  blocked_response_ttl: 10
+  filtering_enabled: true
+  parental_enabled: false
+  safebrowsing_enabled: false
+  protection_enabled: true
+clients:
+  runtime_sources:
+    whois: false
+    arp: false
+    rdns: false
+    dhcp: false
+    hosts: false
+  persistent: []
+log:
+  enabled: true
+  file: ""
+  max_backups: 0
+  max_size: 100
+  max_age: 3
+  compress: false
+  local_time: true
+  verbose: false
+os:
+  group: ""
+  user: ""
+  rlimit_nofile: 0
+schema_version: 29

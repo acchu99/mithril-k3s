@@ -1,0 +1,19 @@
+data-dir: /srv/lab/k3s
+node-name: homelab
+node-ip: 10.254.254.1
+flannel-iface: lab0
+flannel-backend: host-gw
+cluster-cidr: 10.42.0.0/16
+service-cidr: 10.43.0.0/16
+cluster-dns: 10.43.0.10
+write-kubeconfig-mode: "0600"
+disable:
+  - traefik
+  - servicelb
+  - metrics-server
+  - local-storage
+disable-network-policy: true
+kubelet-arg:
+  - "cgroup-root=/homelab"
+  - "system-reserved=memory=11Gi"
+  - "max-pods=30"

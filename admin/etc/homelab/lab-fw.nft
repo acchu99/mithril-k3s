@@ -1,0 +1,14 @@
+# homelab LAN isolation (root-managed; installed by admin-setup.sh, removed by admin-undo.sh).
+# k3s/flannel/kube-proxy FORWARD rules sit outside ufw's chains, so a LAN host that adds a route to
+# 10.42/16 or 10.43/16 via this laptop could reach pods and ClusterIPs. Drop that in raw PREROUTING, before
+# conntrack and the kube-proxy DNAT. Host-originated traffic (tailscale serve, NTFY_URL) goes through OUTPUT and
+# is unaffected; pod traffic arrives on cni0; pod-egress replies arrive addressed to the wlan IP, not 10.42/16.
+add table inet lab_fw
+flush table inet lab_fw
+table inet lab_fw {
+  chain early {
+    type filter hook prerouting priority raw; policy accept;
+    iifname { "lo", "cni0", "flannel.1" } accept
+    ip daddr { 10.42.0.0/16, 10.43.0.0/16, 10.254.254.1 } counter drop comment "homelab: no LAN/tailnet route to pods, services or lab0"
+  }
+}

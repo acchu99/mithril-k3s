@@ -1,0 +1,11 @@
+[Unit]
+Description=homelab: apply /etc/homelab/limits.conf to homelab.slice
+DefaultDependencies=no
+After=local-fs.target
+Before=k3s.service ollama.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/homelab/lab-root limits-apply
+[Install]
+WantedBy=multi-user.target

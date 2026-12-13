@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: caddy
+  namespace: lab
+  labels:
+    app.kubernetes.io/name: caddy
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.0.59   # tailscale serve :443 -> :8080 (Glance); optionally :8447 -> :8081 (Headlamp)
+  selector:
+    app.kubernetes.io/name: caddy
+  ports:
+    - name: glance
+      port: 8080
+      targetPort: glance
+      protocol: TCP
+    - name: headlamp
+      port: 8081
+      targetPort: headlamp
+      protocol: TCP
+    - name: health
+      port: 8082
+      targetPort: health
+      protocol: TCP

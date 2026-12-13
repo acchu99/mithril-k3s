@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  homelab off-site copy #2: mirror the restic repo from Google Drive to this MacBook, daily when awake.
+  TEMPLATE: replace __HOME__ (your macOS home directory) and __RCLONE__ (output of `command -v rclone`) before loading;
+  see macos/README.md. Pull from Drive only: no SSH to the laptop, no keys, works while the laptop sleeps.
+  launchd runs a missed StartCalendarInterval job once when the Mac wakes.
+  rclone sync makes the local copy match Drive; anything it would delete or overwrite is moved to
+  __HOME__/Backups/homelab-restic-trash/<date> instead (protects against a wiped/corrupted remote). The restic data
+  stays encrypted: this Mac never needs the restic password to sync, only to restore.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.homelab-drive-sync</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec "__RCLONE__" sync gdrive:homelab-restic "__HOME__/Backups/homelab-restic" --backup-dir "__HOME__/Backups/homelab-restic-trash/$(date +%Y%m%d)" --fast-list --transfers 4 --checkers 8 --retries 5 --low-level-retries 10 --log-level INFO</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>12</integer>
+    <key>Minute</key>
+    <integer>15</integer>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/homelab-drive-sync.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/homelab-drive-sync.log</string>
+</dict>
+</plist>

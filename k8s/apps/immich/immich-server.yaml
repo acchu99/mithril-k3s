@@ -1,0 +1,127 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: immich-server
+  namespace: lab
+  labels:
+    app.kubernetes.io/name: immich-server
+    app.kubernetes.io/part-of: immich
+    homelab/tier: manual
+spec:
+  replicas: 0                 # staged until you have the storage (README.md)
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: immich-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: immich-server
+        app.kubernetes.io/part-of: immich
+        homelab/tier: manual
+    spec:
+      terminationGracePeriodSeconds: 30
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000           # /srv/lab/immich/library must be 1000:1000 0750
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: immich-server
+          image: ghcr.io/immich-app/immich-server:v3.4.2
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 2283
+          env:
+            - name: IMMICH_PORT
+              value: "2283"
+            - name: DB_HOSTNAME
+              value: immich-postgres
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_USERNAME
+              value: postgres
+            - name: DB_DATABASE_NAME
+              value: immich
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: immich-secrets, key: DB_PASSWORD}
+            - name: REDIS_HOSTNAME
+              value: immich-valkey
+            - name: REDIS_PORT
+              value: "6379"
+            # ML off: no machine-learning Deployment exists and its image is intentionally not pinned. Smart search,
+            # face recognition and duplicate detection stay disabled until ML is deliberately added.
+            - name: IMMICH_MACHINE_LEARNING_ENABLED
+              value: "false"
+            - name: IMMICH_TELEMETRY_INCLUDE
+              value: ""
+            - name: IMMICH_LOG_LEVEL
+              value: log
+            - name: TZ
+              value: America/New_York
+          resources:
+            requests:
+              memory: 512Mi
+              cpu: 100m
+            limits:
+              memory: 1536Mi
+              cpu: 1000m
+          startupProbe:
+            httpGet:
+              path: /api/server/ping
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /api/server/ping
+              port: http
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /api/server/ping
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false   # not verified read-only yet; revisit on the SSD swap day
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: library
+              mountPath: /data          # UPLOAD_LOCATION in the v3.4.2 compose file (originals, thumbs, encoded video)
+      volumes:
+        - name: library
+          hostPath:
+            path: /srv/lab/immich/library   # on a large data disk once you have one; NOT a small system disk
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: immich-server
+  namespace: lab
+  labels:
+    app.kubernetes.io/name: immich-server
+    app.kubernetes.io/part-of: immich
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: immich-server
+  ports:
+    - name: http
+      port: 2283
+      targetPort: http
+      protocol: TCP

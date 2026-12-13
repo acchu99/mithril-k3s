@@ -1,0 +1,38 @@
+# M1: move Open WebUI's app DB from SQLite (webui.db) to the shared Postgres (10.43.0.56, db/role openwebui).
+# Strategic-merge patch for the existing Deployment, wired in k8s/apps/open-webui/kustomization.yaml (patches:).
+# env merges by name, so WEBUI_SECRET_KEY and everything else stays; the /srv/lab/open-webui hostPath is untouched
+# (uploads, cache and the Chroma vector store stay there; only the relational app DB moves).
+#
+# Clean init, no pgloader (design decision 5): Open WebUI runs its migrations into the empty openwebui DB on first
+# start; accounts/chats start fresh (export chats as JSON from Settings > Chats first if any matter).
+# Before cutover: scale ai/open-webui to 0, then copy /srv/lab/open-webui/webui.db to webui.db.pre-postgres
+# (after PRAGMA wal_checkpoint(TRUNCATE) + PRAGMA integrity_check) as the rollback copy.
+# Rollback: remove this patch from the kustomization and `kubectl apply -k k8s`; Open WebUI falls back to webui.db
+# (never touched by the Postgres run).
+#
+# DATABASE_URL is a full URL built by `lab bootstrap` (postgresql://openwebui:<urlencoded pw>@10.43.0.56:5432/openwebui)
+# and stored in Secret ai/postgres-openwebui, key DATABASE_URL. Postgres is pause order 20,
+# Open WebUI order 10: lab pause stops Open WebUI first and lab resume starts it last.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: open-webui
+  namespace: ai
+  annotations:
+    homelab/pause-order: "10"
+spec:
+  template:
+    spec:
+      containers:
+        - name: open-webui
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-openwebui
+                  key: DATABASE_URL
+                  optional: false
+            - name: DATABASE_POOL_SIZE    # stay well under the role's CONNECTION LIMIT 20
+              value: "5"
+            - name: DATABASE_POOL_MAX_OVERFLOW
+              value: "5"

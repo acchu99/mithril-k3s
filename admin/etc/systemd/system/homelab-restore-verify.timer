@@ -1,0 +1,11 @@
+[Unit]
+Description=homelab: monthly restore test (1st of the month, 05:00 America/New_York)
+
+[Timer]
+OnCalendar=*-*-01 05:00:00 America/New_York
+Persistent=true
+AccuracySec=5min
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

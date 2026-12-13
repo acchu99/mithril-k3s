@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# lab-root - root helper for the `lab` CLI. Fixed subcommands only; data on stdin.
+# Installed to /usr/local/libexec/homelab/lab-root (root:root 0755).
+set -euo pipefail
+export PATH=/usr/bin:/usr/local/bin
+umask 022
+
+CONF=/etc/homelab/limits.conf
+OLLAMA_ENV=/etc/homelab/ollama.env
+MEMINFO=/proc/meminfo
+# @srv is mounted at /srv. The backup snapshot has ONE fixed path, so restic sees the same source paths every
+# night (parent-snapshot detection) and cleanup can never be pointed anywhere else. SNAP_DIR is root 0700
+# (admin-setup step 15). Same values as SRV_MOUNT/SNAP_DIR in admin/versions.env (tests/static checks).
+SRV=/srv
+SNAP_DIR=/srv/.lab-snapshots
+# Test overrides are honoured ONLY for non-root runs (never when running as root via sudo).
+if [ "${EUID:-$(id -u)}" -ne 0 ] && [ -n "${LAB_ROOT_TEST:-}" ]; then
+  CONF=${LAB_ROOT_CONF:-$CONF}
+  OLLAMA_ENV=${LAB_ROOT_OLLAMA_ENV:-$OLLAMA_ENV}
+  MEMINFO=${LAB_ROOT_MEMINFO:-$MEMINFO}
+  SRV=${LAB_ROOT_SRV:-$SRV}
+  SNAP_DIR=${LAB_ROOT_SNAP_DIR:-$SNAP_DIR}
+fi
+SNAP=$SNAP_DIR/restic
+# Dynamic homelab.slice memory profiles (`lab pause` -> paused, `lab resume` -> active). Fixed values only, no
+# caller input. paused = the gaming-safe default that homelab.slice/limits.conf also apply at boot.
+# Same values as SLICE_ACTIVE_* in admin/versions.env (tests/static checks).
+SLICE_PAUSED="MemoryHigh=3584M MemoryMax=4G MemorySwapMax=1G"
+SLICE_ACTIVE="MemoryHigh=5G MemoryMax=6G MemorySwapMax=1G"
+SLICE_KEYS="AllowedCPUs CPUQuota MemoryHigh MemoryMax MemorySwapMax IOReadBandwidthMax IOWriteBandwidthMax"
+ALL_KEYS="$SLICE_KEYS OLLAMA_MAX_LOADED_MODELS OLLAMA_KEEP_ALIVE PauseAboveC ResumeBelowC"
+
+die() { echo "lab-root: $*" >&2; exit 1; }
+
+if [ "${EUID:-$(id -u)}" -ne 0 ] && [ -z "${LAB_ROOT_TEST:-}" ]; then
+  die "must run as root (use sudo)"
+fi
+
+in_list() { local k=$1 w; for w in $2; do [ "$w" = "$k" ] && return 0; done; return 1; }
+
+# tmp is global on purpose: the EXIT trap runs after the function has returned (set -u)
+tmp=
+
+# to_mib 3G -> 3072
+to_mib() {
+  case $1 in
+    *G) echo $(( ${1%G} * 1024 )) ;;
+    *M) echo $(( ${1%M} )) ;;
+    *) return 1 ;;
+  esac
+}
+
+# count CPUs in a validated list like 2-3,6-7
+cpu_count() {
+  local n=0 item a b
+  IFS=',' read -ra items <<<"$1"
+  for item in "${items[@]}"; do
+    if [[ $item == *-* ]]; then a=${item%-*}; b=${item#*-}; n=$(( n + b - a + 1 )); else n=$(( n + 1 )); fi
+  done
+  echo "$n"
+}
+
+# cpu_in_online LIST -> every cpu in LIST is online
+cpus_online() {
+  local online item a b i
+  online=$(cat /sys/devices/system/cpu/online 2>/dev/null || echo "0-7")
+  declare -A on=()
+  IFS=',' read -ra items <<<"$online"
+  for item in "${items[@]}"; do
+    if [[ $item == *-* ]]; then a=${item%-*}; b=${item#*-}; else a=$item; b=$item; fi
+    for ((i=a; i<=b; i++)); do on[$i]=1; done
+  done
+  IFS=',' read -ra items <<<"$1"
+  for item in "${items[@]}"; do
+    if [[ $item == *-* ]]; then a=${item%-*}; b=${item#*-}; else a=$item; b=$item; fi
+    for ((i=a; i<=b; i++)); do [ -n "${on[$i]:-}" ] || return 1; done
+  done
+}
+
+# validate KEY VALUE ; uses global associative array CUR for cross-key rules
+declare -A CUR=()
+validate_one() {
+  local k=$1 v=$2 a b
+  in_list "$k" "$ALL_KEYS" || { echo "unknown key: $k"; return 1; }
+  case $k in
+    AllowedCPUs)
+      [[ $v =~ ^([0-7](-[0-7])?)(,[0-7](-[0-7])?)*$ ]] || { echo "AllowedCPUs: bad list '$v'"; return 1; }
+      local item
+      IFS=',' read -ra items <<<"$v"
+      for item in "${items[@]}"; do
+        if [[ $item == *-* ]]; then a=${item%-*}; b=${item#*-}; [ "$a" -le "$b" ] || { echo "AllowedCPUs: bad range '$item'"; return 1; }; fi
+      done
+      cpus_online "$v" || { echo "AllowedCPUs: CPU not online"; return 1; } ;;
+    CPUQuota)
+      [[ $v =~ ^[0-9]{2,3}%$ ]] || { echo "CPUQuota: want NN% or NNN%"; return 1; }
+      local q=${v%\%} n
+      n=$(cpu_count "${CUR[AllowedCPUs]:-0-7}")
+      [ "$q" -ge 10 ] && [ "$q" -le $(( 100 * n )) ] || { echo "CPUQuota: must be 10%..$(( 100 * n ))%"; return 1; } ;;
+    MemoryHigh|MemoryMax|MemorySwapMax)
+      [[ $v =~ ^[0-9]+[MG]$ ]] || { echo "$k: want <n>M or <n>G"; return 1; }
+      local m total
+      m=$(to_mib "$v")
+      total=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo) / 1024 ))
+      case $k in
+        MemoryHigh) [ "$m" -ge 1024 ] || { echo "MemoryHigh must be >= 1G"; return 1; } ;;
+        MemoryMax)
+          [ "$m" -le $(( total - 4096 )) ] || { echo "MemoryMax must be <= MemTotal-4GiB ($(( total - 4096 ))M)"; return 1; }
+          if [ -n "${CUR[MemoryHigh]:-}" ]; then
+            [ "$m" -ge "$(to_mib "${CUR[MemoryHigh]}")" ] || { echo "MemoryMax must be >= MemoryHigh"; return 1; }
+          fi ;;
+        MemorySwapMax) [ "$m" -le 4096 ] || { echo "MemorySwapMax must be <= 4G"; return 1; } ;;
+      esac ;;
+    IOReadBandwidthMax|IOWriteBandwidthMax)
+      [[ $v =~ ^/dev/(nvme[0-9]+n[0-9]+|sd[a-z])\ [0-9]+M$ ]] || { echo "$k: want '/dev/<disk> <n>M'"; return 1; }
+      [ -b "${v%% *}" ] || { echo "$k: device ${v%% *} not found"; return 1; } ;;
+    OLLAMA_MAX_LOADED_MODELS) [[ $v =~ ^[12]$ ]] || { echo "$k: 1 or 2"; return 1; } ;;
+    OLLAMA_KEEP_ALIVE) [[ $v =~ ^(-1|0|[0-9]+[smh])$ ]] || { echo "$k: -1, 0 or <n>[smh]"; return 1; } ;;
+    PauseAboveC|ResumeBelowC)
+      [[ $v =~ ^[0-9]+$ ]] || { echo "$k: integer"; return 1; } ;;
+  esac
+  return 0
+}
+
+# parse_conf FILE -> fills CUR, validates all lines. Prints errors.
+parse_conf() {
+  local f=$1 line k v rc=0
+  CUR=()
+  [ -r "$f" ] || { echo "cannot read $f"; return 1; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in ''|'#'*) continue ;; esac
+    [[ $line =~ ^([A-Za-z_]+)=(.*)$ ]] || { echo "bad line: $line"; rc=1; continue; }
+    k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+    in_list "$k" "$ALL_KEYS" || { echo "unknown key: $k"; rc=1; continue; }
+    CUR[$k]=$v
+  done <"$f"
+  # validate: AllowedCPUs/MemoryHigh first so cross-key rules see them
+  local order="AllowedCPUs MemoryHigh CPUQuota MemoryMax MemorySwapMax IOReadBandwidthMax IOWriteBandwidthMax OLLAMA_MAX_LOADED_MODELS OLLAMA_KEEP_ALIVE PauseAboveC ResumeBelowC" msg
+  for k in $order; do
+    [ -n "${CUR[$k]:-}" ] || { echo "missing key: $k"; rc=1; continue; }
+    msg=$(validate_one "$k" "${CUR[$k]}") || { echo "$msg"; rc=1; }
+  done
+  if [ -n "${CUR[PauseAboveC]:-}" ] && [ -n "${CUR[ResumeBelowC]:-}" ]; then
+    [ "${CUR[PauseAboveC]}" -le 95 ] || { echo "PauseAboveC must be <= 95"; rc=1; }
+    [ "${CUR[PauseAboveC]}" -ge $(( CUR[ResumeBelowC] + 5 )) ] || { echo "PauseAboveC must be >= ResumeBelowC+5"; rc=1; }
+  fi
+  return $rc
+}
+
+# merge_stdin FILE -> writes merged conf to stdout (and validates), reads KEY=VALUE from stdin
+read_kv() {
+  local line
+  IFS= read -r line || true
+  [[ $line =~ ^([A-Za-z_]+)=([^[:cntrl:]]*)$ ]] || die "stdin must be one KEY=VALUE line"
+  KV_K=${BASH_REMATCH[1]}; KV_V=${BASH_REMATCH[2]}
+  in_list "$KV_K" "$ALL_KEYS" || die "unknown key: $KV_K"
+}
+
+merged_conf() { # $1 out file
+  awk -v k="$KV_K" -v v="$KV_V" '
+    BEGIN{done=0}
+    $0 ~ "^"k"=" {print k"="v; done=1; next}
+    {print}
+    END{if(!done) print k"="v}' "$CONF" >"$1"
+}
+
+apply_slice_key() { # runtime
+  systemctl set-property --runtime homelab.slice "$1=$2"
+}
+
+gen_ollama_env() {
+  local tmp
+  tmp=$(mktemp "$OLLAMA_ENV.XXXXXX") || return 1
+  {
+    echo "# generated by lab-root, edit /etc/homelab/limits.conf"
+    echo "OLLAMA_MAX_LOADED_MODELS=${CUR[OLLAMA_MAX_LOADED_MODELS]}"
+    echo "OLLAMA_KEEP_ALIVE=${CUR[OLLAMA_KEEP_ALIVE]}"
+  } >"$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 0644 "$tmp" && mv "$tmp" "$OLLAMA_ENV" || { rm -f "$tmp"; return 1; }
+}
+
+cmd_limits_apply() {
+  local k msgs
+  # NOT out=$(parse_conf ...): the command substitution is a subshell and CUR (filled by parse_conf) would be lost
+  msgs=$(mktemp) || return 1
+  parse_conf "$CONF" >"$msgs" || { cat "$msgs" >&2; rm -f "$msgs"; die "invalid $CONF"; }
+  rm -f "$msgs"
+  for k in $SLICE_KEYS; do
+    # explicit checks: callers run this inside `if !`, where `set -e` is off
+    apply_slice_key "$k" "${CUR[$k]}" || { echo "lab-root: set-property $k failed" >&2; return 1; }
+  done
+  gen_ollama_env || { echo "lab-root: cannot write $OLLAMA_ENV" >&2; return 1; }
+  echo "limits applied"
+}
+
+cmd_set_runtime() {
+  read_kv
+  in_list "$KV_K" "$SLICE_KEYS" || die "$KV_K is not a slice key: use --persist"
+  local out; tmp=$(mktemp); trap 'rm -f "${tmp:-}"' EXIT
+  merged_conf "$tmp"
+  out=$(parse_conf "$tmp") || { echo "$out" >&2; die "rejected"; }
+  apply_slice_key "$KV_K" "$KV_V"
+  echo "runtime $KV_K=$KV_V"
+}
+
+cmd_set_persist() {
+  read_kv
+  local out; tmp=$(mktemp "$CONF.new.XXXXXX"); trap 'rm -f "${tmp:-}"' EXIT
+  merged_conf "$tmp"
+  out=$(parse_conf "$tmp") || { echo "$out" >&2; die "rejected"; }
+  chmod 0644 "$tmp"
+  cp -p "$CONF" "$CONF.prev"
+  mv "$tmp" "$CONF"
+  if ! ( cmd_limits_apply ); then
+    mv "$CONF.prev" "$CONF"
+    parse_conf "$CONF" >/dev/null && ( cmd_limits_apply ) >/dev/null 2>&1 || true  # best effort: re-apply the old values
+    die "apply failed, restored previous conf"
+  fi
+  case $KV_K in OLLAMA_*) echo "restart ollama to apply $KV_K" ;; esac
+  echo "persisted $KV_K=$KV_V"
+}
+
+cmd_k3s_start() {
+  local s; s=$(systemctl show k3s -p Slice --value)
+  [ "$s" = homelab.slice ] || die "k3s Slice is '$s', expected homelab.slice; refusing to start"
+  systemctl start k3s.service
+}
+
+cmd_k3s_stop() {
+  systemctl stop k3s.service
+  /usr/local/bin/k3s-killall.sh
+}
+
+cmd_validate() {
+  local out
+  if out=$(parse_conf "$CONF"); then echo "limits.conf valid"; else echo "$out"; exit 1; fi
+}
+
+# slice paused|active: runtime-only memory profile for homelab.slice (a reboot falls back to paused)
+cmd_slice() {
+  local props total
+  case $1 in
+    paused) props=$SLICE_PAUSED ;;
+    active)
+      props=$SLICE_ACTIVE
+      # the same rule as limits.conf: MemoryMax <= MemTotal - 4 GiB, so the desktop keeps its share
+      total=$(( $(awk '/^MemTotal:/{print $2}' "$MEMINFO") / 1024 ))
+      [ $(( 6 * 1024 )) -le $(( total - 4096 )) ] || die "active profile needs MemTotal >= 10G (have ${total}M)" ;;
+    *) die "slice: profile must be paused or active" ;;
+  esac
+  # shellcheck disable=SC2086  # fixed, space-free KEY=VALUE words
+  systemctl set-property --runtime homelab.slice $props
+  echo "homelab.slice $1: $props"
+}
+
+# the snapshot path is ours only if it is a read-only btrfs subvolume (never rm -rf a plain directory)
+snap_is_ours() {
+  btrfs subvolume show "$SNAP" >/dev/null 2>&1 && [ "$(btrfs property get -ts "$SNAP" ro 2>/dev/null)" = "ro=true" ]
+}
+
+# snapshot-srv-cleanup: delete the backup snapshot if present. Touches $SNAP only.
+cmd_snapshot_cleanup() {
+  if [ ! -e "$SNAP" ] && [ ! -L "$SNAP" ]; then echo "no snapshot at $SNAP"; return 0; fi
+  [ ! -L "$SNAP" ] || die "$SNAP is a symlink; refusing"
+  snap_is_ours || die "$SNAP is not a read-only btrfs subvolume; refusing to delete it"
+  btrfs subvolume delete "$SNAP" >/dev/null
+  echo "deleted $SNAP"
+}
+
+# snapshot-srv: read-only btrfs snapshot of @srv (mounted at /srv) at the fixed path $SNAP; prints the path.
+# A stale snapshot (a backup that died without its EXIT trap) is deleted first so old blocks are never pinned.
+cmd_snapshot_srv() {
+  [ "$(findmnt -no FSTYPE --mountpoint "$SRV" 2>/dev/null)" = btrfs ] || die "$SRV is not a btrfs mount point"
+  btrfs subvolume show "$SRV" >/dev/null 2>&1 || die "$SRV is not a btrfs subvolume"
+  [ -d "$SNAP_DIR" ] && [ ! -L "$SNAP_DIR" ] || die "$SNAP_DIR missing (admin-setup not run?)"
+  cmd_snapshot_cleanup >/dev/null
+  btrfs subvolume snapshot -r "$SRV" "$SNAP" >/dev/null
+  echo "$SNAP"
+}
+
+USAGE="usage: lab-root {limits-apply|limits-set-runtime|limits-set-persist|k3s-start|k3s-stop|validate|slice paused|slice active|snapshot-srv|snapshot-srv-cleanup}"
+# exactly one word, except `slice` which takes exactly one fixed profile (sudoers lists both full command lines)
+case $# in
+  1) [ "$1" != slice ] || die "$USAGE" ;;
+  2) [ "$1" = slice ] || die "$USAGE" ;;
+  *) die "$USAGE" ;;
+esac
+case $1 in
+  limits-apply) cmd_limits_apply ;;
+  limits-set-runtime) cmd_set_runtime ;;
+  limits-set-persist) cmd_set_persist ;;
+  k3s-start) cmd_k3s_start ;;
+  k3s-stop) cmd_k3s_stop ;;
+  validate) cmd_validate ;;
+  slice) cmd_slice "$2" ;;
+  snapshot-srv) cmd_snapshot_srv ;;
+  snapshot-srv-cleanup) cmd_snapshot_cleanup ;;
+  *) die "unknown subcommand: $1" ;;
+esac

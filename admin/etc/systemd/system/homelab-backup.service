@@ -1,0 +1,29 @@
+[Unit]
+Description=homelab: nightly restic backup of /srv/lab from a read-only btrfs snapshot
+Documentation=file:///usr/local/libexec/homelab/homelab-backup
+After=local-fs.target network-online.target k3s.service
+Wants=network-online.target
+ConditionPathExists=/root/.config/homelab/restic.pass
+
+[Service]
+Type=oneshot
+Slice=homelab.slice
+ExecStart=/usr/local/libexec/homelab/homelab-backup
+Nice=15
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+TimeoutStartSec=3h
+# restic/rclone memory stays well inside the slice; this keeps a runaway copy from squeezing the pods
+MemoryHigh=768M
+MemoryMax=1G
+ManagedOOMPreference=avoid
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# /srv: snapshot + local repo; rclone refreshes its OAuth token in rclone.conf; restic cache; the flock
+ReadWritePaths=/srv /var/cache -/root/.config/rclone -/run/homelab

@@ -1,0 +1,11 @@
+[Unit]
+Description=homelab: nightly restic backup at 03:30 America/New_York (after the 03:00 pg-dump CronJob)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 America/New_York
+Persistent=true
+AccuracySec=1min
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

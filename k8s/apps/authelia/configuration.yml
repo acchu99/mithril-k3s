@@ -1,0 +1,94 @@
+# Authelia 4.39 - SSO for Glance (:443) through Caddy forward_auth. Portal: https://homelab.tailnet.ts.net:8449
+# Secrets are never in this file: the *_FILE env vars point at /secrets (Secret authelia-secrets); the optional OIDC
+# provider for Headlamp lives in oidc.yml and is switched on by adding it to X_AUTHELIA_CONFIG (deployment.yaml).
+# State is local SQLite on /srv/lab/authelia (always tier: never depends on the pause-tier Postgres).
+theme: auto
+default_2fa_method: totp
+
+server:
+  # Root filesystem is read-only; the healthcheck writer would fail startup. k8s probes use /api/health.
+  disable_healthcheck: true
+  address: "tcp://:9091/"
+  endpoints:
+    authz:
+      forward-auth:
+        implementation: ForwardAuth
+
+log:
+  level: info
+  format: text
+
+telemetry:
+  metrics:
+    enabled: false
+
+# no NTP egress check at startup (the host clock is NTP-synced; a failed check must not block login)
+ntp:
+  disable_startup_check: true
+
+totp:
+  issuer: homelab
+  period: 30
+  skew: 1
+
+authentication_backend:
+  password_reset:
+    disable: true
+  refresh_interval: 5m
+  file:
+    # /srv/lab/authelia/users.yml, written by `lab bootstrap` (0600, uid 1000), never committed. One user, argon2id
+    # hash. Mounted read-only as a hostPath of type File: until the file exists the pod does not start, so Authelia
+    # can never generate its example users file (with a known password) on first boot.
+    path: /auth-users/users.yml
+    watch: false
+    password:
+      algorithm: argon2
+      argon2:
+        variant: argon2id
+        iterations: 3
+        memory: 32768        # KiB; keeps a login well inside the 128Mi Guaranteed limit
+        parallelism: 2
+        key_length: 32
+        salt_length: 16
+
+password_policy:
+  standard:
+    enabled: true
+    min_length: 12
+
+access_control:
+  default_policy: deny
+  rules:
+    # Glance (:443). The port is not part of the match: Caddy sends X-Forwarded-Host without a port for :443.
+    # Headlamp (:8447) is deliberately NOT behind forward_auth (WebSocket 302s, double auth).
+    # one_factor until a TOTP device is enrolled, then switch to two_factor.
+    - domain: "homelab.tailnet.ts.net"
+      policy: one_factor
+
+session:
+  name: authelia_session
+  same_site: lax
+  inactivity: 2h
+  expiration: 12h
+  remember_me: 7d
+  cookies:
+    # host-scoped cookie: valid for every port of the tailnet name (ports do not scope cookies)
+    - domain: "homelab.tailnet.ts.net"
+      authelia_url: "https://homelab.tailnet.ts.net:8449"
+      default_redirection_url: "https://homelab.tailnet.ts.net/"
+
+regulation:
+  max_retries: 5
+  find_time: 10m
+  ban_time: 30m
+
+storage:
+  local:
+    path: /data/db.sqlite3
+
+# no SMTP: one-time codes (TOTP enrolment) land in this file; read it with
+#   kubectl -n lab exec deploy/authelia -- cat /data/notification.txt
+notifier:
+  disable_startup_check: true
+  filesystem:
+    filename: /data/notification.txt

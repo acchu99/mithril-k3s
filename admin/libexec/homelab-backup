@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# homelab-backup - nightly encrypted backup of lab state. Runs as root from homelab-backup.service (timer 03:30
+# America/New_York, after the 03:00 pg-dump CronJob). Installed to /usr/local/libexec/homelab/homelab-backup.
+#  1. flock $LOCK (one backup/verify at a time; `lab off` waits up to 30s for it)
+#  2. pre-flight: abort + ntfy if the NVMe has < MIN_FREE_GB (20) GiB free
+#  3. read-only btrfs snapshot of @srv (/srv) via `lab-root snapshot-srv` (fixed path /srv/.lab-snapshots/restic; a
+#     stale one from a crashed run is deleted first) and the EXIT trap always runs `lab-root snapshot-srv-cleanup`
+#     (old blocks are never pinned). No live SQLite/WAL is ever read.
+#  4. restic backup from the snapshot (+ ~/.config/homelab, small and not on @srv) to the local repo
+#     /srv/lab/backups/restic-local; forget --keep-daily 3 --prune (hard 3-day cap on the same NVMe)
+#  5. Gatus heartbeat backups_restic (alerts after 48h without a successful run)
+#  6. off-site: if rclone remote "gdrive" exists, restic copy to rclone:gdrive:homelab-restic and forget
+#     7 daily / 4 weekly / 3 monthly; otherwise log a no-op (exit 0)
+#  7. ntfy: lab-alerts on any failure, lab-info on success
+set -uo pipefail
+export PATH=/usr/bin:/usr/local/bin
+umask 077
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source-path=SCRIPTDIR source=homelab-backup-common
+. "$HERE/homelab-backup-common"
+
+# What gets backed up, relative to /srv/lab in the snapshot. Missing ones (app not deployed yet) are skipped.
+SRV_PATHS="backups/pg beszel gatus ntfy open-webui gitea authelia vaultwarden adguardhome grafana"
+# Never backed up (bulky or re-creatable). Listed as excludes too, in case a parent path is ever added above.
+EXCLUDES=(
+  "lab/ollama" "lab/k3s" "lab/k3s-old-*" "lab/prometheus" "lab/jellyfin" "lab/jellyfin-media" "lab/immich"
+  "lab/backups/restic-local" "lab/backups/pg/*.tmp"
+  "lab/adguardhome/data/querylog.json*" "lab/adguardhome/data/stats.db"
+  "lab/open-webui/cache"
+)
+
+FAILED=()
+fail() { log "FAIL: $*"; FAILED+=("$*"); }
+
+cleanup() {
+  local rc=$?
+  snap_delete || true
+  cleanup_hdrs
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 143' INT TERM
+
+finish() { # exit with a notification summarising the run
+  if [ "${#FAILED[@]}" -gt 0 ]; then
+    notify high "homelab backup FAILED" "$(printf '%s; ' "${FAILED[@]}")(journalctl -u homelab-backup)"
+    exit 1
+  fi
+  notify low "homelab backup ok" "$1"
+  exit 0
+}
+
+# ---- 1 lock
+if ! take_lock 3600; then fail "lock $LOCK busy for 1h"; finish ""; fi
+
+# ---- 2 pre-flight
+for c in restic btrfs curl python3; do command -v "$c" >/dev/null 2>&1 || fail "$c not installed"; done
+[ -r "$PASS_FILE" ] || fail "restic password file $PASS_FILE missing"
+[ "${#FAILED[@]}" -eq 0 ] || finish ""
+avail=$(free_gb /srv/lab)
+if [ -z "$avail" ] || [ "$avail" -lt "$MIN_FREE_GB" ]; then
+  fail "only ${avail:-?} GiB free on /srv/lab (< $MIN_FREE_GB GiB): backup skipped, free space first"
+  finish ""
+fi
+log "free space ${avail} GiB"
+
+# ---- 3 snapshot (lab-root snapshot-srv: fixed path, read-only, stale one deleted first)
+[ -x "$LAB_ROOT" ] || { fail "$LAB_ROOT missing (admin-setup not run?)"; finish ""; }
+if ! snap_create; then fail "lab-root snapshot-srv"; finish ""; fi
+log "snapshot $SNAP created"
+
+# ---- 4 restic backup to the local repo
+install -d -m 0700 "$RESTIC_CACHE_DIR" "$(dirname "$REPO")"
+if ! restic cat config >/dev/null 2>&1; then
+  if [ -e "$REPO/config" ]; then fail "local repo exists but cannot be opened (wrong password file?)"; finish ""; fi
+  if restic init >/dev/null; then log "initialised $REPO"; else fail "restic init $REPO"; finish ""; fi
+fi
+restic unlock >/dev/null 2>&1 || true   # removes only stale locks (dead process / older than 30 min)
+
+paths=()
+for p in $SRV_PATHS; do
+  if [ -e "$SNAP/lab/$p" ]; then paths+=("$SNAP/lab/$p"); else log "skip lab/$p (not present)"; fi
+done
+[ -d "$USER_CONF" ] && [ ! -L "$USER_CONF" ] && paths+=("$USER_CONF")
+[ "${#paths[@]}" -gt 0 ] || { fail "nothing to back up"; finish ""; }
+excl=()
+for e in "${EXCLUDES[@]}"; do excl+=(--exclude "$SNAP/$e"); done
+
+summary=$(mktemp)
+restic backup --json --host "$HOST_TAG" --tag "$TAG" --exclude-caches "${excl[@]}" "${paths[@]}" >"$summary"
+rc=$?
+stats=$(grep '"message_type":"summary"' "$summary" | tail -n 1 | python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+    print("snapshot %s, %d files, +%.1f MiB" % (d.get("snapshot_id", "?")[:8], d.get("total_files_processed", 0),
+                                            d.get("data_added", 0) / 1048576))
+except Exception:
+    print("no summary")' 2>/dev/null || echo "no summary")
+rm -f "$summary"
+case $rc in
+  0) log "local backup ok: $stats" ;;
+  3) fail "local backup incomplete (some files unreadable): $stats" ;;
+  *) fail "local backup exit $rc"; finish "" ;;
+esac
+
+if restic forget --host "$HOST_TAG" --tag "$TAG" --group-by host,tags --keep-daily 3 --prune >/dev/null; then
+  log "local forget/prune ok (keep-daily 3)"
+else
+  fail "local forget/prune"
+fi
+# the snapshot is not needed past this point: release it before the (slow) off-site step
+snap_delete || true
+
+[ "$rc" -eq 0 ] && gatus_push backups_restic true ""
+
+# ---- 6 off-site (Google Drive via rclone), only once the OAuth remote exists
+offsite="drive: not configured (no-op)"
+if drive_configured; then
+  if ! restic -r "$DRIVE_REPO" cat config >/dev/null 2>&1; then
+    if restic -r "$DRIVE_REPO" init --from-repo "$REPO" --from-password-file "$PASS_FILE" --copy-chunker-params >/dev/null; then
+      log "initialised $DRIVE_REPO"
+    else
+      fail "restic init $DRIVE_REPO"
+    fi
+  fi
+  if [ "${#FAILED[@]}" -eq 0 ] || restic -r "$DRIVE_REPO" cat config >/dev/null 2>&1; then
+    restic -r "$DRIVE_REPO" unlock >/dev/null 2>&1 || true
+    if restic -r "$DRIVE_REPO" copy --from-repo "$REPO" --from-password-file "$PASS_FILE" \
+         --host "$HOST_TAG" --tag "$TAG" >/dev/null; then
+      prune=(); [ "$(date +%u)" = 7 ] && prune=(--prune)   # prune the remote weekly (Sunday)
+      if restic -r "$DRIVE_REPO" forget --host "$HOST_TAG" --tag "$TAG" --group-by host,tags \
+           --keep-daily 7 --keep-weekly 4 --keep-monthly 3 "${prune[@]}" >/dev/null; then
+        offsite="drive: copied${prune:+, pruned}"
+      else
+        fail "drive forget"
+      fi
+    else
+      fail "restic copy to $DRIVE_REPO"
+    fi
+  fi
+else
+  log "$offsite"
+fi
+
+finish "$stats; $offsite"

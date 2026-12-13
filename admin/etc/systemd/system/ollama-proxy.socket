@@ -1,0 +1,7 @@
+[Unit]
+Description=homelab: Ollama for k3s pods on the lab0 address
+[Socket]
+ListenStream=10.254.254.1:11434
+FreeBind=yes
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=homelab: temperature guard every 60 s
+
+[Timer]
+OnStartupSec=15s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

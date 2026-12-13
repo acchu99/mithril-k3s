@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: caddy
+  namespace: lab
+  labels:
+    app.kubernetes.io/name: caddy
+    homelab/tier: always
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: caddy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: caddy
+        homelab/tier: always
+    spec:
+      terminationGracePeriodSeconds: 10
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: caddy
+          image: caddy:2.11.9-alpine
+          imagePullPolicy: IfNotPresent
+          command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+          ports:
+            - name: glance
+              containerPort: 8080
+            - name: headlamp
+              containerPort: 8081
+            - name: health
+              containerPort: 8082
+          env:
+            - name: XDG_DATA_HOME
+              value: /data
+            - name: XDG_CONFIG_HOME
+              value: /config
+          resources:
+            requests:
+              memory: 32Mi
+              cpu: 10m
+            limits:
+              memory: 96Mi
+              cpu: 200m
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              # The image's /usr/bin/caddy carries file capability cap_net_bind_service=+ep. With that cap missing
+              # from the bounding set, execve fails with EPERM, so it stays in the bounding set. no_new_privs
+              # (allowPrivilegeEscalation: false) then keeps it from ever becoming effective for uid 1000; all
+              # listeners are >1024 and need no capability.
+              add: [NET_BIND_SERVICE]
+          volumeMounts:
+            - name: config-file
+              mountPath: /etc/caddy
+              readOnly: true
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /config
+      volumes:
+        - name: config-file
+          configMap:
+            name: caddy-config
+        - name: data
+          emptyDir:
+            sizeLimit: 8Mi
+        - name: config
+          emptyDir:
+            sizeLimit: 8Mi

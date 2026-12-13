@@ -1,0 +1,35 @@
+# Raw host inventory captures: hold tailnet IPs, ports and peer names.
+_inputs/
+
+# Secrets and credentials (created on the host by `lab bootstrap` under ~/.config/homelab, never committed)
+.env
+.env.*
+ntfy.env
+beszel-agent.env
+gatus-push.env
+adguard-user.env
+gitea.env
+lab.env
+credentials*
+*.secret
+secrets/
+*.pass
+*.key
+*.pem
+*.token
+cloudflared.token
+
+# Kubeconfigs
+kubeconfig
+kubeconfig*
+*.kubeconfig
+.kube/
+k3s.yaml
+lab-pause.yaml
+
+# Local state, caches, OS / editor / tooling noise
+.DS_Store
+__pycache__/
+*.pyc
+.pytest_cache/
+*.swp

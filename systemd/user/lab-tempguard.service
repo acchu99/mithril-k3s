@@ -1,0 +1,9 @@
+[Unit]
+Description=homelab: temperature guard tick
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/homelab/lab.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.local/bin/lab tempguard tick
+MemoryMax=64M

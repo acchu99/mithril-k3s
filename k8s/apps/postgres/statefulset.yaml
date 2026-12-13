@@ -1,0 +1,133 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: lab
+  labels:
+    app.kubernetes.io/name: postgres
+    homelab/tier: pause
+  annotations:
+    homelab/pause-order: "20"   # data last on `lab pause`, first on `lab resume`
+spec:
+  replicas: 1
+  serviceName: postgres
+  revisionHistoryLimit: 2
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres
+        homelab/tier: pause
+    spec:
+      priorityClassName: homelab-core
+      # long enough for a clean "fast" shutdown checkpoint; lab pause waits for a running pg-dump first
+      terminationGracePeriodSeconds: 60
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70             # postgres user in the alpine image; /srv/lab/postgres must be 70:70 0700
+        runAsGroup: 70
+        fsGroup: 70
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:17.12-alpine
+          imagePullPolicy: IfNotPresent
+          # small-box tuning; Guaranteed QoS (requests == limits) keeps it off the OOM killer's short list
+          args:
+            - "-c"
+            - "max_connections=40"
+            - "-c"
+            - "shared_buffers=96MB"
+            - "-c"
+            - "effective_cache_size=256MB"
+            - "-c"
+            - "work_mem=4MB"
+            - "-c"
+            - "maintenance_work_mem=32MB"
+            - "-c"
+            - "password_encryption=scram-sha-256"
+            - "-c"
+            - "log_min_duration_statement=2000"
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: PGDATA                 # subdir: initdb wants an empty 0700 dir it owns
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: postgres-superuser, key: POSTGRES_PASSWORD}
+            - name: POSTGRES_INITDB_ARGS
+              value: "--data-checksums --auth-host=scram-sha-256"
+            # per-app roles for initdb/10-app-roles.sh (first init, and re-run by `lab bootstrap` via exec)
+            - name: OPENWEBUI_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: postgres-openwebui, key: PASSWORD}
+            - name: GITEA_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: postgres-gitea, key: PASSWORD}
+          resources:
+            requests:
+              memory: 512Mi
+              cpu: 500m
+            limits:
+              memory: 512Mi
+              cpu: 500m
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1", "-p", "5432"]
+            periodSeconds: 5
+            failureThreshold: 60   # initdb + crash recovery after a hard stop
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1", "-p", "5432"]
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1", "-p", "5432"]
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: initdb
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          hostPath:
+            path: /srv/lab/postgres      # pre-created empty with chattr +C by admin-setup.sh (no CoW under the DB)
+            type: Directory
+        - name: initdb
+          configMap:
+            name: postgres-initdb
+            defaultMode: 0555
+        - name: run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

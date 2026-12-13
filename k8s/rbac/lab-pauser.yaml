@@ -1,0 +1,100 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: lab-pauser, namespace: lab}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: lab-pauser-token
+  namespace: lab
+  annotations:
+    kubernetes.io/service-account.name: lab-pauser
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+# Only the scale subresources are writable for Deployments/StatefulSets: the token cannot rewrite pod templates
+# (hostPath, privileged) = host root. Pre-pause replica counts live in ~/.local/state/homelab/state.json.
+# CronJobs have no suspend subresource, so `patch cronjobs` is granted and the ValidatingAdmissionPolicy below
+# rejects any lab-pauser update that changes more than spec.suspend. pods/jobs are read-only (pg_dump wait).
+# Same Role in every namespace lab.py manages (MANAGED_NS: lab, ai).
+kind: Role
+metadata: {name: lab-pauser, namespace: lab}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments/scale, statefulsets/scale]
+    verbs: [get, update, patch]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [get, list, patch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: lab-pauser, namespace: ai}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments/scale, statefulsets/scale]
+    verbs: [get, update, patch]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [get, list, patch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: lab-pauser, namespace: lab}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: lab-pauser}
+subjects: [{kind: ServiceAccount, name: lab-pauser, namespace: lab}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: lab-pauser, namespace: ai}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: lab-pauser}
+subjects: [{kind: ServiceAccount, name: lab-pauser, namespace: lab}]
+---
+# `patch cronjobs` would otherwise let the token swap the job template (hostPath /, privileged) = host root.
+# For lab-pauser only, every CronJob update must leave everything but spec.suspend as it was.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: lab-pauser-cronjob-suspend-only}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [batch]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [cronjobs]
+  matchConditions:
+    - name: lab-pauser-only
+      expression: "request.userInfo.username == 'system:serviceaccount:lab:lab-pauser'"
+  validations:
+    # jobTemplate is what matters for privilege; schedule and concurrencyPolicy are always set (required/defaulted)
+    - expression: >-
+        object.spec.jobTemplate == oldObject.spec.jobTemplate &&
+        object.spec.schedule == oldObject.spec.schedule &&
+        object.spec.concurrencyPolicy == oldObject.spec.concurrencyPolicy
+      message: "lab-pauser may only change spec.suspend on CronJobs"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: lab-pauser-cronjob-suspend-only}
+spec:
+  policyName: lab-pauser-cronjob-suspend-only
+  validationActions: [Deny]

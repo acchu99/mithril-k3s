@@ -1,0 +1,36 @@
+# Optional OIDC provider for Headlamp (design decision 4.3). OFF by default.
+# Toggle ON:  in deployment.yaml set X_AUTHELIA_CONFIG to "/config/configuration.yml,/config/oidc.yml", make sure
+#             Secret authelia-secrets has OIDC_HMAC_SECRET, OIDC_JWKS_KEY and OIDC_HEADLAMP_CLIENT_SECRET_DIGEST,
+#             then configure OIDC on the k3s/Headlamp side by hand.
+# Toggle OFF: drop ",/config/oidc.yml" again. Nothing else references this file.
+# Rendered by Authelia's template filter (X_AUTHELIA_CONFIG_FILTERS=template): `secret` reads a mounted file, so
+# no secret value is ever in git or in the ConfigMap.
+identity_providers:
+  oidc:
+    hmac_secret: {{ secret "/secrets/OIDC_HMAC_SECRET" | msquote }}
+    jwks:
+      - key_id: homelab-rs256
+        algorithm: RS256
+        use: sig
+        key: {{ secret "/secrets/OIDC_JWKS_KEY" | mindent 10 "|" | msquote }}
+    enforce_pkce: public_clients_only
+    lifespans:
+      access_token: 1h
+      authorize_code: 1m
+      id_token: 1h
+      refresh_token: 12h
+    clients:
+      - client_id: headlamp
+        client_name: Headlamp
+        # pbkdf2-sha512 digest of the client secret (the plain secret goes to Headlamp, the digest stays here)
+        client_secret: {{ secret "/secrets/OIDC_HEADLAMP_CLIENT_SECRET_DIGEST" | msquote }}
+        public: false
+        authorization_policy: one_factor
+        consent_mode: implicit
+        redirect_uris:
+          - "https://homelab.tailnet.ts.net:8447/oidc-callback"
+        scopes: [openid, profile, email, groups]
+        grant_types: [authorization_code]
+        response_types: [code]
+        token_endpoint_auth_method: client_secret_basic
+        userinfo_signed_response_alg: none

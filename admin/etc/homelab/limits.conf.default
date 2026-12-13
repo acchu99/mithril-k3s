@@ -1,0 +1,13 @@
+# /etc/homelab/limits.conf - single source of truth for homelab caps.
+# Change with `lab limits set KEY VALUE [--persist]`. Applied at boot by lab-limits.service.
+AllowedCPUs=2-3,6-7
+CPUQuota=200%
+MemoryHigh=3584M
+MemoryMax=4G
+MemorySwapMax=1G
+IOReadBandwidthMax=/dev/nvme0n1 150M
+IOWriteBandwidthMax=/dev/nvme0n1 75M
+OLLAMA_MAX_LOADED_MODELS=1
+OLLAMA_KEEP_ALIVE=5m
+PauseAboveC=90
+ResumeBelowC=80

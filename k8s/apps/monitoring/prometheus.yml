@@ -1,0 +1,69 @@
+# Slim Prometheus (ondemand, `lab up monitoring`). 60s scrape, 14d / 2GB retention (deployment args).
+# No Alertmanager: Gatus + ntfy already alert. Targets are the node's kubelet (resource + cAdvisor metrics), the
+# API server, Gatus and Prometheus itself. No host node_exporter (not in the image list); Beszel covers the host.
+global:
+  scrape_interval: 60s
+  scrape_timeout: 15s
+  evaluation_interval: 60s
+  external_labels:
+    cluster: homelab
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # kubelet on the lab0 node IP. Needs: ClusterRole nodes/metrics (rbac.yaml) and the ufw rule
+  # `allow in on cni0 from 10.42.0.0/16 to 10.254.254.1 port 10250 proto tcp` (pass 3 / admin-setup.sh).
+  # k3s signs the kubelet serving cert with its server CA (= the ServiceAccount ca.crt). If verification fails on
+  # the node, set insecure_skip_verify: true here instead (pod -> node on the same host).
+  - job_name: kubelet
+    scheme: https
+    metrics_path: /metrics
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      server_name: homelab
+    static_configs:
+      - targets: ["10.254.254.1:10250"]
+        labels: {node: homelab}
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "(apiserver_|rest_client_|storage_operation_|kubelet_runtime_operations_duration_seconds_bucket).*"
+        action: drop
+
+  - job_name: cadvisor
+    scheme: https
+    metrics_path: /metrics/cadvisor
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      server_name: homelab
+    static_configs:
+      - targets: ["10.254.254.1:10250"]
+        labels: {node: homelab}
+    metric_relabel_configs:
+      # high-cardinality series nobody graphs on a single node
+      - source_labels: [__name__]
+        regex: "container_(tasks_state|memory_failures_total|blkio_device_usage_total|spec_.*|file_descriptors|sockets|threads_max|ulimits_soft|last_seen|start_time_seconds)"
+        action: drop
+
+  - job_name: apiserver
+    scheme: https
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    static_configs:
+      - targets: ["kubernetes.default.svc:443"]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "(apiserver_request_duration_seconds_bucket|apiserver_request_sli_duration_seconds_bucket|apiserver_response_sizes_bucket|etcd_request_duration_seconds_bucket|apiserver_watch_events_sizes_bucket)"
+        action: drop
+
+  # Gatus exposes /metrics only with `metrics: true` in its config (pass 3 may enable it); down until then.
+  - job_name: gatus
+    static_configs:
+      - targets: ["10.43.0.53:8080"]

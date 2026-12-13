@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# lab - homelab control CLI. Thin launcher (bash, fish-safe); the logic is lab.py next to it
+# (repo: bin/lab.py, installed: ~/.local/lib/homelab/lab.py).
+set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+for cand in "$here/lab.py" "$HOME/.local/lib/homelab/lab.py"; do
+  if [ -f "$cand" ]; then
+    exec /usr/bin/env python3 -I "$cand" "$@"
+  fi
+done
+echo "lab: lab.py not found (run bin/install-userland.sh)" >&2
+exit 1

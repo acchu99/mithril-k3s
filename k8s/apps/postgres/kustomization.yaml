@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - statefulset.yaml
+  - service.yaml
+  - pg-dump-cronjob.yaml
+configMapGenerator:
+  - name: postgres-initdb
+    namespace: lab
+    files:
+      - initdb/10-app-roles.sh
+  - name: pg-dump-script
+    namespace: lab
+    files:
+      - pg-dump.sh
+generatorOptions:
+  disableNameSuffixHash: false

@@ -1,0 +1,90 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespaces.yaml
+  - priorityclasses.yaml
+  - rbac/lab-pauser.yaml
+  - rbac/headlamp.yaml
+  - apps/glance
+  - apps/gatus
+  - apps/ntfy
+  - apps/beszel
+  - apps/headlamp
+  - apps/open-webui
+  - apps/ollama
+  # Phases 2-4 (M1-M6). Tiers and pause order: k8s/priorityclasses.yaml. Secrets: `lab bootstrap`.
+  - apps/postgres
+  - apps/gitea
+  - apps/authelia
+  - apps/caddy
+  - apps/vaultwarden
+  - apps/cloudflared
+  - apps/monitoring
+  - apps/jellyfin
+  - apps/immich        # staged: every workload replicas: 0 (tier manual) until you have the storage for it
+# Single home for image pins: exact tag + multi-arch index digest, verbatim from the registry (resolved 2026-12-12).
+# With both set kustomize renders name:tag@sha256:..., so the node pulls the
+# digest and the tag documents it. Manifests name images without a digest. Renovate (renovate.json) bumps both
+# fields together; never edit a digest by hand. tests/static/check-images.sh asserts every rendered image.
+images:
+  # ---- Phase 1 (re-verified)
+  - name: glanceapp/glance
+    newTag: v0.8.8
+    digest: sha256:4d7445bc7971836858ffddee5d7501f1efbabb6e694a45b1dde1a789bb1943bb
+  - name: ghcr.io/open-webui/open-webui
+    newTag: v0.14.0-slim
+    digest: sha256:a1f53f3eef2c36ea9881940691eeed6a99fea48288485b78a8d3eba860814a1e
+  - name: henrygd/beszel
+    newTag: 0.21.2
+    digest: sha256:b0be90bd4aee2993fde763032a5098ce4386fba43cfe5031ec017b8d9e8c97a2
+  - name: twinproduction/gatus
+    newTag: v5.38.0
+    digest: sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415
+  - name: binwiederhier/ntfy
+    newTag: v2.38.4
+    digest: sha256:921f9adcb8687d2e72904519b572f7dafdcba51fc37984d0df5466c88ec15559
+  - name: ghcr.io/headlamp-k8s/headlamp
+    newTag: v0.46.0
+    digest: sha256:8a0ef97527544baa2b35825940ddf4db6e2d09c30cd5aa31fd269ff604cc8b75
+  # ---- M1 Postgres StatefulSet + pg-dump CronJob (same image)
+  - name: postgres
+    newTag: 17.12-alpine
+    digest: sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+  # ---- M2
+  - name: gitea/gitea
+    newTag: 1.27.3-rootless
+    digest: sha256:1c17ecaead42eb3b5391553d8708103a4beb0e86edf5b9ebc1eb269c318845f2
+  # ---- M3
+  - name: authelia/authelia
+    newTag: 4.39.28
+    digest: sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54
+  - name: caddy
+    newTag: 2.11.9-alpine
+    digest: sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+  # ---- M5
+  - name: vaultwarden/server
+    newTag: 1.37.5-alpine
+    digest: sha256:bbe684a02d6b0db54256ff88eac9754f4519284a7b26314afc241fd7d0918191
+  - name: prom/prometheus
+    newTag: v3.17.0
+    digest: sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+  - name: grafana/grafana
+    newTag: 13.3.3
+    digest: sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+  # ---- M6 (Immich staged at replicas: 0; the ML image is intentionally absent: ML is off)
+  - name: jellyfin/jellyfin
+    newTag: "12.4"
+    digest: sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
+  - name: ghcr.io/immich-app/immich-server
+    newTag: v3.4.2
+    digest: sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd
+  - name: ghcr.io/immich-app/postgres
+    newTag: 14-vectorchord0.4.3-pgvectors0.2.0
+    digest: sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
+  - name: valkey/valkey
+    newTag: 9.2.2
+    digest: sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
+  # ---- Cloudflare Tunnel (token Secret from `lab bootstrap`)
+  - name: cloudflare/cloudflared
+    newTag: 2026.12.0
+    digest: sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254

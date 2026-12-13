@@ -1,0 +1,30 @@
+# Tier convention (every workload from Phases 2-4 on):
+#   label      homelab/tier: always | pause | ondemand | manual   (Deployment/StatefulSet/CronJob AND pod template)
+#   annotation homelab/pause-order: "10" (apps, scaled first) | "20" (data, scaled last)   (pause and ondemand only)
+#   label      homelab/ondemand-group: monitoring | media   (ondemand only; `lab up|down <group>`)
+#   label      homelab/backup: pg-dump   (pod template of the pg_dump CronJob; `lab pause` waits for it)
+# `lab pause` suspends pause-tier CronJobs, then scales pause+ondemand in ascending pause-order; `lab resume`
+# goes the other way. ondemand returns only if `lab up` left it up; manual is never touched (replicas: 0).
+#
+# homelab-core: Postgres, Vaultwarden, Authelia. Their pods are also Guaranteed QoS (requests == limits), so the
+# kubelet gives them oom_score_adj -997 and they outlive everything else in homelab.slice except k3s (-500 is the
+# k3s process itself). Written in later passes.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: homelab-core
+value: 100000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "homelab always/data tier: Postgres, Vaultwarden, Authelia (Guaranteed QoS)"
+---
+# homelab-ondemand: Prometheus, Grafana, Jellyfin. Burstable, below the default priority 0, never preempts others:
+# under pressure the scheduler evicts these first and they never push a core pod out.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: homelab-ondemand
+value: -100
+globalDefault: false
+preemptionPolicy: Never
+description: "homelab ondemand tier: Prometheus, Grafana, Jellyfin (preemptible, never preempts)"

@@ -1,0 +1,209 @@
+# Alerting rule: only always-tier (and external/backup) probes page (alerts: ntfy, 3 failures). pause and ondemand
+# probes have no alerts, so `lab pause` and `lab down monitoring|media` (replicas 0) never page; they show red.
+# Backup freshness uses push heartbeats (external-endpoints at the bottom): the pg-dump CronJob and the host
+# homelab-backup service POST /api/v1/endpoints/backups_<name>/external?success=...&error=... with
+# "Authorization: Bearer $GATUS_PUSH_TOKEN" (Secret lab/gatus-push, ~/.config/homelab/gatus-push.env). No push for
+# 48h (two missed nights, e.g. paused overnight twice) or one success=false pages. AdGuard probes need the M0 ufw
+# rule `allow in on cni0 from 10.42.0.0/16 to <TS_IP> port 53`.
+metrics: true    # /metrics on the ClusterIP for the ondemand Prometheus (job gatus)
+storage:
+  type: sqlite
+  path: /data/gatus.db
+web:
+  port: 8080
+alerting:
+  ntfy:
+    url: http://ntfy.lab.svc.cluster.local
+    topic: lab-alerts
+    token: ${NTFY_TOKEN}
+    priority: 4
+    default-alert:
+      enabled: true
+      failure-threshold: 3
+      success-threshold: 2
+      send-on-resolved: true
+endpoints:
+  - name: glance
+    group: always
+    url: http://10.43.0.50:8080/          # ClusterIP: never sees the Authelia 302 on :443
+    interval: 60s
+    conditions: ["[STATUS] == 200"]
+    alerts: [{type: ntfy}]
+  - name: ntfy
+    group: always
+    url: http://ntfy.lab.svc.cluster.local/v1/health
+    interval: 60s
+    conditions: ["[STATUS] == 200", "[BODY].healthy == true"]
+    alerts: [{type: ntfy}]
+  - name: beszel
+    group: always
+    url: http://beszel.lab.svc.cluster.local:8090/api/health
+    interval: 60s
+    conditions: ["[STATUS] == 200"]
+    alerts: [{type: ntfy}]
+  - name: ollama
+    group: always
+    url: http://ollama.ai.svc.cluster.local:11434/api/version
+    interval: 60s
+    conditions: ["[STATUS] == 200"]
+    alerts: [{type: ntfy}]
+  - name: open-webui
+    group: pause
+    url: http://open-webui.ai.svc.cluster.local:8080/health
+    interval: 60s
+    conditions: ["[STATUS] == 200"]
+  - name: headlamp
+    group: pause
+    url: http://10.43.0.55:4466/
+    interval: 60s
+    conditions: ["[STATUS] == 200"]
+
+  # ---- Phases 2-4: always tier (pages)
+  - name: authelia
+    group: always
+    url: http://10.43.0.58:9091/api/health
+    interval: 60s
+    conditions: ["[STATUS] == 200"]
+    alerts: [{type: ntfy}]
+  - name: caddy
+    group: always
+    url: http://10.43.0.59:8082/healthz
+    interval: 60s
+    conditions: ["[STATUS] == 200"]
+    alerts: [{type: ntfy}]
+  # unauthenticated hit must be refused by forward_auth, never 200: Authelia answers 302 to the portal for
+  # browser-like requests and 401 otherwise (depends on Accept)
+  - name: glance-via-caddy
+    group: always
+    url: http://10.43.0.59:8080/
+    interval: 5m
+    client:
+      ignore-redirect: true
+    conditions:
+      - "[STATUS] == any(302, 401)"
+    alerts: [{type: ntfy}]
+  - name: vaultwarden
+    group: always
+    url: http://10.43.0.60:80/alive
+    interval: 60s
+    conditions: ["[STATUS] == 200"]
+    alerts: [{type: ntfy}]
+  - name: adguard-dns-local     # answered by AdGuard itself (rewrite), no upstream involved
+    group: always
+    url: "100.64.0.1"
+    interval: 120s
+    dns:
+      query-name: "homelab.home.arpa"
+      query-type: "A"
+    conditions:
+      - "[DNS_RCODE] == NOERROR"
+      - "[BODY] == 100.64.0.1"
+    alerts: [{type: ntfy}]
+  - name: adguard-dns-upstream  # DoH/DoT upstreams reachable
+    group: always
+    url: "100.64.0.1"
+    interval: 300s
+    dns:
+      query-name: "cloudflare.com"
+      query-type: "A"
+    conditions: ["[DNS_RCODE] == NOERROR"]
+    alerts: [{type: ntfy}]
+  - name: example.com
+    group: external
+    url: https://example.com/
+    interval: 10m
+    conditions:
+      - "[STATUS] == 200"
+      - "[CERTIFICATE_EXPIRATION] > 336h"
+    alerts: [{type: ntfy}]
+
+  # ---- Cloudflare Access canaries: unauthenticated hit must be 302 to the Access login; anything else = not gated
+  - name: access-home
+    group: external
+    url: https://home.example.com/
+    interval: 5m
+    client:
+      ignore-redirect: true
+    conditions: ["[STATUS] == 302"]
+    alerts: [{type: ntfy}]
+  - name: access-chat
+    group: external
+    url: https://chat.example.com/
+    interval: 5m
+    client:
+      ignore-redirect: true
+    conditions: ["[STATUS] == 302"]
+    alerts: [{type: ntfy}]
+  - name: access-status
+    group: external
+    url: https://status.example.com/
+    interval: 5m
+    client:
+      ignore-redirect: true
+    conditions: ["[STATUS] == 302"]
+    alerts: [{type: ntfy}]
+  - name: access-git
+    group: external
+    url: https://git.example.com/
+    interval: 5m
+    client:
+      ignore-redirect: true
+    conditions: ["[STATUS] == 302"]
+    alerts: [{type: ntfy}]
+  - name: access-media
+    group: external
+    url: https://media.example.com/
+    interval: 5m
+    client:
+      ignore-redirect: true
+    conditions: ["[STATUS] == 302"]
+    alerts: [{type: ntfy}]
+
+  # ---- pause tier (no alerts: scaled to 0 by lab pause)
+  - name: postgres
+    group: pause
+    url: tcp://10.43.0.56:5432
+    interval: 60s
+    conditions: ["[CONNECTED] == true"]
+  - name: gitea
+    group: pause
+    url: http://10.43.0.57:3000/api/healthz
+    interval: 60s
+    conditions: ["[STATUS] == 200"]
+
+  # ---- ondemand tier (replicas 0 by default; no alerts ever)
+  - name: prometheus
+    group: ondemand
+    url: http://10.43.0.61:9090/-/ready
+    interval: 120s
+    conditions: ["[STATUS] == 200"]
+  - name: grafana
+    group: ondemand
+    url: http://10.43.0.62:3000/api/health
+    interval: 120s
+    conditions: ["[STATUS] == 200"]
+  - name: jellyfin
+    group: ondemand
+    url: http://10.43.0.63:8096/health
+    interval: 120s
+    conditions: ["[STATUS] == 200"]
+
+external-endpoints:
+  - name: pg-dump
+    group: backups
+    token: "${GATUS_PUSH_TOKEN}"
+    heartbeat:
+      interval: 48h
+    alerts:
+      - type: ntfy
+        failure-threshold: 1
+        description: "pg-dump failed or has not succeeded for 48h (paused overnight twice?)"
+  - name: restic
+    group: backups
+    token: "${GATUS_PUSH_TOKEN}"
+    heartbeat:
+      interval: 48h
+    alerts:
+      - type: ntfy
+        failure-threshold: 1
+        description: "homelab-backup failed or has not succeeded for 48h (journalctl -u homelab-backup)"

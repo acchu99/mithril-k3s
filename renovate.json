@@ -1,0 +1,109 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "mithril-k3s: Hosted Renovate app on YOUR_GITHUB_USER/mithril-k3s. Image pins live only in k8s/kustomization.yaml (newTag + digest); host pins in admin/versions.env. Weekly, grouped, never automerged: every bump is deployed by hand with kubectl apply -k k8s / admin-setup.sh.",
+  "extends": [
+    "config:recommended",
+    ":dependencyDashboard"
+  ],
+  "timezone": "America/New_York",
+  "schedule": [
+    "* 0-5 * * 1"
+  ],
+  "enabledManagers": [
+    "kustomize",
+    "custom.regex"
+  ],
+  "automerge": false,
+  "labels": [
+    "dependencies"
+  ],
+  "prConcurrentLimit": 3,
+  "kustomize": {
+    "managerFilePatterns": [
+      "/^k8s/kustomization\\.yaml$/"
+    ],
+    "pinDigests": true
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "k3s pin in admin/versions.env (K3S_INSTALL_SH_SHA256 / K3S_BIN_SHA256 must be updated in the same PR by hand)",
+      "managerFilePatterns": [
+        "/^admin/versions\\.env$/"
+      ],
+      "matchStrings": [
+        "(^|\\n)K3S_VERSION=(?<currentValue>v\\d+\\.\\d+\\.\\d+\\+k3s\\d+)"
+      ],
+      "depNameTemplate": "k3s-io/k3s",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\+k3s(?<build>\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Ollama upstream pin in admin/versions.env (OLLAMA_UPSTREAM_SHA256 must be updated in the same PR by hand)",
+      "managerFilePatterns": [
+        "/^admin/versions\\.env$/"
+      ],
+      "matchStrings": [
+        "(^|\\n)OLLAMA_UPSTREAM_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "ollama/ollama",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "One weekly PR for all container images",
+      "matchManagers": [
+        "kustomize"
+      ],
+      "groupName": "container images (weekly)",
+      "groupSlug": "images-weekly"
+    },
+    {
+      "description": "One weekly PR for host pins; the sha256 lines next to them are NOT updated by Renovate",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "groupName": "host pins (weekly)",
+      "groupSlug": "host-pins-weekly",
+      "labels": [
+        "dependencies",
+        "needs-sha256"
+      ],
+      "prBodyNotes": [
+        "Update the matching *_SHA256 line(s) in admin/versions.env from the upstream release checksums before merging; admin-setup.sh refuses a mismatched download."
+      ]
+    },
+    {
+      "description": "Major bumps of stateful apps wait for approval on the Dependency Dashboard (DB/schema migrations)",
+      "matchManagers": [
+        "kustomize"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "matchPackageNames": [
+        "postgres",
+        "ghcr.io/immich-app/postgres",
+        "gitea/gitea",
+        "authelia/authelia",
+        "vaultwarden/server",
+        "grafana/grafana",
+        "prom/prometheus",
+        "ghcr.io/immich-app/immich-server",
+        "jellyfin/jellyfin"
+      ],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Immich server and its Postgres image move together (the official compose pins both)",
+      "matchPackageNames": [
+        "ghcr.io/immich-app/postgres"
+      ],
+      "enabled": false
+    }
+  ]
+}

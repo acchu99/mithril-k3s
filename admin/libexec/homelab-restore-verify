@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# homelab-restore-verify - monthly proof that the backups restore. Runs as root from homelab-restore-verify.service.
+# Installed to /usr/local/libexec/homelab/homelab-restore-verify.
+#  1. flock $LOCK (waits for a running backup)
+#  2. restic check --read-data-subset=10% on the local repo; newest snapshot must be < 72h old
+#  3. restore the newest snapshot into /var/tmp/restic-verify (disk-backed, never the /tmp tmpfs), only if it fits
+#     with MIN_FREE_GB to spare; the EXIT trap always removes it
+#  4. pg_restore --list on every <db>.dump (skipped with a warning if pg_restore is not installed)
+#  5. PRAGMA integrity_check on every SQLite file (skipped with a warning if sqlite3 is not installed)
+#  6. if the Drive remote exists: restic check (structure only) on rclone:gdrive:homelab-restic
+#  7. ntfy pass (lab-info) / fail (lab-alerts)
+set -uo pipefail
+export PATH=/usr/bin:/usr/local/bin
+umask 077
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source-path=SCRIPTDIR source=homelab-backup-common
+. "$HERE/homelab-backup-common"
+
+FAILED=()
+WARN=()
+fail() { log "FAIL: $*"; FAILED+=("$*"); }
+warn() { log "WARN: $*"; WARN+=("$*"); }
+
+# remove the scratch restore; the path is a fixed constant and must stay one
+wipe_verify() {
+  case $VERIFY_DIR in /var/tmp/restic-verify|"${HB_VERIFY_DIR:-/var/tmp/restic-verify}") ;; *) return 1 ;; esac
+  [ -e "$VERIFY_DIR" ] && rm -rf --one-file-system -- "$VERIFY_DIR"
+  return 0
+}
+cleanup() {
+  local rc=$?
+  wipe_verify || true
+  cleanup_hdrs
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 143' INT TERM
+
+finish() {
+  local w=""
+  [ "${#WARN[@]}" -gt 0 ] && w=" Warnings: $(printf '%s; ' "${WARN[@]}")"
+  if [ "${#FAILED[@]}" -gt 0 ]; then
+    notify high "homelab restore-verify FAILED" "$(printf '%s; ' "${FAILED[@]}")$w(journalctl -u homelab-restore-verify)"
+    exit 1
+  fi
+  notify low "homelab restore-verify passed" "$1$w"
+  exit 0
+}
+
+# ---- 1 lock
+take_lock 7200 || { fail "lock $LOCK busy for 2h"; finish ""; }
+for c in restic python3; do command -v "$c" >/dev/null 2>&1 || fail "$c not installed"; done
+[ -r "$PASS_FILE" ] || fail "restic password file $PASS_FILE missing"
+[ "${#FAILED[@]}" -eq 0 ] || finish ""
+
+# ---- 2 repo integrity + freshness
+restic unlock >/dev/null 2>&1 || true
+if restic check --read-data-subset=10% >/dev/null; then log "restic check (10% data) ok"; else fail "restic check --read-data-subset=10%"; fi
+
+age_h=$(restic snapshots --json --host "$HOST_TAG" --tag "$TAG" --latest 1 | python3 -c '
+import json, re, sys, datetime
+s = json.load(sys.stdin)
+if not s:
+    print(-1); sys.exit()
+t = re.sub(r"\.\d+", "", s[-1]["time"]).replace("Z", "+00:00")   # restic writes nanoseconds
+t = datetime.datetime.fromisoformat(t)
+print(int((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds() // 3600))' 2>/dev/null || echo -2)
+case $age_h in
+  -1) fail "no snapshot for host $HOST_TAG tag $TAG"; finish "" ;;
+  -2|'') fail "cannot read snapshot list"; finish "" ;;
+esac
+[ "$age_h" -le 72 ] || fail "newest snapshot is ${age_h}h old (> 72h)"
+log "newest snapshot ${age_h}h old"
+
+# ---- 3 restore into /var/tmp/restic-verify if it fits
+need=$(restic stats latest --json --host "$HOST_TAG" --tag "$TAG" --mode restore-size \
+  | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["total_size"]) // (1 << 30) + 1)' 2>/dev/null || true)
+[ -n "$need" ] || { fail "restic stats (restore size)"; finish ""; }
+wipe_verify
+install -d -m 0700 "$(dirname "$VERIFY_DIR")" && install -d -m 0700 "$VERIFY_DIR"
+avail=$(free_gb "$VERIFY_DIR")
+if [ "$avail" -lt $(( need + MIN_FREE_GB )) ]; then
+  fail "restore needs ~${need} GiB + ${MIN_FREE_GB} GiB spare, only ${avail} GiB free: restore skipped"
+  finish ""
+fi
+if restic restore latest --host "$HOST_TAG" --tag "$TAG" --target "$VERIFY_DIR" >/dev/null; then
+  log "restored newest snapshot (~${need} GiB) to $VERIFY_DIR"
+else
+  fail "restic restore to $VERIFY_DIR"; finish ""
+fi
+
+# ---- 4 pg dumps (current <db>.dump only; dated hard links are the same content)
+dumps=0; dumps_ok=0
+if command -v pg_restore >/dev/null 2>&1; then
+  while IFS= read -r -d '' f; do
+    case ${f##*/} in *.[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].dump) continue ;; esac
+    dumps=$((dumps + 1))
+    if pg_restore --list "$f" >/dev/null 2>&1; then dumps_ok=$((dumps_ok + 1)); else fail "pg_restore --list ${f#"$VERIFY_DIR"}"; fi
+  done < <(find "$VERIFY_DIR" -type f -path '*/lab/backups/pg/*' -name '*.dump' -print0)
+  [ "$dumps" -gt 0 ] || warn "no pg dumps in the snapshot"
+else
+  warn "pg_restore not installed: pg dumps not checked"
+fi
+
+# ---- 5 SQLite files (recognised by header, not extension; bbolt/other .db files are skipped)
+dbs=0; dbs_ok=0
+if command -v sqlite3 >/dev/null 2>&1; then
+  while IFS= read -r -d '' f; do
+    [ "$(head -c 15 "$f" 2>/dev/null | tr -d '\0')" = "SQLite format 3" ] || continue
+    dbs=$((dbs + 1))
+    res=$(sqlite3 "$f" 'PRAGMA integrity_check;' 2>&1 | head -n 3)
+    if [ "$res" = ok ]; then dbs_ok=$((dbs_ok + 1)); else fail "integrity_check ${f#"$VERIFY_DIR"}: $res"; fi
+  done < <(find "$VERIFY_DIR" -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -print0)
+  [ "$dbs" -gt 0 ] || warn "no SQLite databases in the snapshot"
+else
+  warn "sqlite3 not installed: SQLite files not checked"
+fi
+wipe_verify
+
+# ---- 6 off-site structure check
+drive="drive: not configured"
+if drive_configured; then
+  restic -r "$DRIVE_REPO" unlock >/dev/null 2>&1 || true
+  if restic -r "$DRIVE_REPO" check >/dev/null; then drive="drive: check ok"; else fail "restic check $DRIVE_REPO"; fi
+fi
+
+finish "check 10% ok, snapshot ${age_h}h old, pg dumps ${dumps_ok}/${dumps}, sqlite ${dbs_ok}/${dbs}; $drive"

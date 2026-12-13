@@ -1,0 +1,181 @@
+# mithril-k3s
+
+> A self-hosted k3s homelab for Linux: one dedicated machine, capped and tiered, that steps aside while you game.
+
+A self-hosted, single-node **k3s** homelab for one dedicated Linux laptop or mini-PC, plus a host-level **Ollama**. Everything is capped inside a systemd `homelab.slice` and the heavy parts are **paused automatically while you game** (Steam/Heroic detection, a thermal guard, or `lab pause`). Apps are reached over your **Tailscale** tailnet; an optional **Cloudflare Tunnel** can publish a short allowlist.
+
+What you get, in tiers `always | pause | ondemand | manual`:
+
+| Area | Apps |
+|---|---|
+| Dashboards and monitoring | Glance, Gatus, Beszel, Prometheus + Grafana (on demand), Headlamp |
+| AI | host Ollama (Vulkan by default) + Open WebUI on Postgres |
+| Git, identity, secrets | Gitea (GitHub mirror), Authelia + Caddy (optional edge SSO), Vaultwarden |
+| Network | AdGuard Home (tailnet DNS), ntfy push alerts, optional cloudflared tunnel |
+| Media and photos | Jellyfin (on demand, direct play only), Immich (staged, replicas 0) |
+| Backups | nightly restic of a read-only btrfs snapshot, Postgres dumps, optional Google Drive copy and a macOS pull ([macos/](macos/README.md)) |
+
+
+> **Safety note.** `admin/admin-setup.sh` runs as root and changes the host: it installs packages, k3s, a firewall table, sysctls, sudoers rules, systemd units and `tailscale serve` routes. Read it, run `--dry-run` first, and use a machine you are happy to dedicate to this. `admin/admin-undo.sh` reverses it (data under `/srv/lab` is kept). The only sudo rule installed is one root-owned helper with fixed arguments (`admin/etc/sudoers.d/50-homelab`). Nothing is exposed to the LAN or internet except what you add through the Cloudflare option. Secrets are generated on your machine by `lab bootstrap` and never committed. Pins (images, k3s, Ollama) are verified by tests; do not edit digests by hand.
+
+## Prerequisites
+
+**Hardware.** A machine that stays plugged in, 4+ cores, **16 GB RAM** (the default limits assume ~16 GB; the always tier needs about 1 GiB, everything up about 5 GiB), an SSD with a btrfs `@srv` subvolume mounted at `/srv` (snapshots for backups use it), and a GPU only if you want GPU-backed Ollama.
+
+**Linux distribution.** Read this before you start, because the root script is not distro-neutral:
+
+| Distro | Status |
+|---|---|
+| CachyOS | what it was built and verified on. Works as shipped |
+| Arch, EndeavourOS, Manjaro | the `pacman` steps apply. Step 1 of `admin/admin-setup.sh` refuses anything whose `/etc/os-release` does not mention `cachyos`, so relax that one `grep` line. Untested |
+| Ubuntu, Debian, Fedora | the userland (`bin/`), manifests (`k8s/`), unit tests and static checks run anywhere, but `admin/admin-setup.sh` installs packages with `pacman` (`ollama`, `restic`, `rclone`, `adguardhome`, `sqlite`, `postgresql-libs`) and `bin/install-userland.sh` hints at pacman. You would port step 2 (and the package preflight) to `apt`/`dnf` yourself. Treat it as a porting job, not a supported target |
+
+Also assumed by the root script as written: cgroup v2, systemd, `ufw`, `nftables`, btrfs on `/srv`, and `nvidia-smi` working (preflight step 1 stops without it; delete that line if you have no NVIDIA GPU and keep `OLLAMA_BACKEND=vulkan`).
+
+**Tools.** `git`, `python3` 3.11+ at `/usr/bin/python3`, `curl`, `sudo`, and `jq` for the Customize snippet. For the checks on your workstation: `kubectl` (or `kustomize`), `python3` with PyYAML and pytest, `shellcheck`, optionally `kubeconform`. k3s, `kubectl`, restic, rclone and Ollama are installed by `admin-setup.sh`, not by you.
+
+**Tailscale (needed for remote access).** Apps are served with `tailscale serve --https=<port>` on your tailnet name, and AdGuard Home binds your Tailscale IP. Install and log in to Tailscale, enable MagicDNS and HTTPS certificates in the admin console, and make sure the machine has a tailnet name. Without Tailscale the cluster still comes up, but the serve routes, the ufw `tailscale0` rules and the DNS listener do not work as shipped.
+
+## Things to know before you deploy
+
+- **Flat pod networking.** k3s runs with `disable-network-policy: true` (`admin/etc/rancher/k3s/config.yaml`), so NetworkPolicy objects are **not enforced**: any pod can reach any other pod and service in the cluster. Isolation relies on the host firewall keeping the cluster off the LAN, per-app credentials and Authelia at the edge, not on in-cluster segmentation. Do not run untrusted workloads here.
+- **Memory reservation.** The k3s config sets `system-reserved=memory=11Gi` for the kubelet. That figure fits a 16 GB machine where most RAM is left for the desktop, games and the host; adjust it in `admin/etc/rancher/k3s/config.yaml` for your RAM before running `admin-setup.sh`.
+- **Hardware assumptions.** The setup targets CachyOS (Arch-based) and `admin-setup.sh` requires `nvidia-smi` to succeed. `admin/etc/homelab/limits.conf.default` is tuned to one machine: `AllowedCPUs=2-3,6-7` (a specific CPU layout) and `/dev/nvme0n1` for the IO limits. Customize both for your CPU and disks.
+- **Firewall table.** `admin/etc/homelab/lab-fw.nft` drops traffic arriving from outside (LAN, tailnet) that is addressed to the pod and service CIDRs `10.42.0.0/16` and `10.43.0.0/16` (and the internal `lab0` address). Pod and host-originated traffic is not affected. If you change the CIDRs in the k3s config, change them here too.
+- **Backups are sensitive.** The restic backup includes `~/.config/homelab` (generated passwords, tokens and kubeconfig material) along with application data. Treat every backup copy, including the off-site one, as a secret, and protect the restic password accordingly.
+
+## 1. Clone
+
+```bash
+git clone https://github.com/YOUR_GITHUB_USER/mithril-k3s.git
+cd mithril-k3s   # clone anywhere; install-userland.sh records the path as LAB_REPO
+```
+
+## 2. Customize
+
+Placeholders are used everywhere (code, manifests, tests, docs) so one find-and-replace pass makes the repo yours and keeps the tests consistent:
+
+| Placeholder | Replace with | Where it matters |
+|---|---|---|
+| `YOUR_USER` | your Linux login (`id -un`) | `LAB_USER` in `admin/versions.env` and `admin/libexec/homelab-backup-common`; docs |
+| `homelab.tailnet.ts.net` | your machine's MagicDNS name (`tailscale status --json \| jq -r '.Self.DNSName' \| sed 's/\.$//'`) | `TS_HOST`, every app base URL, Authelia and Caddy host headers, `lab.env` defaults |
+| `100.64.0.1` | your Tailscale IPv4 (`tailscale ip -4`) | `TS_IP` in `admin/versions.env` (AdGuard DNS bind, ufw), Gatus DNS probes |
+| `example.com` | your domain (only the optional Cloudflare names `home.`, `chat.`, `status.`, `git.`, `media.` use it) | Glance and Gatus links, Renovate, docs |
+| `YOUR_GITHUB_USER` | your GitHub user or org | `bin/gitea-mirror.sh` default owner, `renovate.json` |
+| `America/New_York` | your IANA timezone | backup timers, `pg-dump` CronJob, AdGuard, Renovate, and the tests that assert them |
+| `/srv/lab/jellyfin-media` | keep it. To use a separate disk, mount or bind-mount that disk **at this path** | Jellyfin `media` volume (read-only at `/media`). `tests/static/check-manifests.sh` check 12 only allows `/srv/lab/...` hostPaths |
+
+Leave these alone: `labuser` in `admin/etc/sudoers.d/50-homelab` (a lowercase stand-in that `visudo` accepts; admin-setup rewrites it to `LAB_USER` on install) and the `10.42.x.x`/`10.43.x.x`/`10.254.254.1` cluster addresses.
+
+A copy-pasteable pass (GNU sed; edit the five values):
+
+```bash
+LAB=$(id -un)  GH=your-github-name  DOMAIN=example.com  TZNAME=Europe/Berlin
+FQDN=$(tailscale status --json | jq -r '.Self.DNSName' | sed 's/\.$//')  TSIP=$(tailscale ip -4 | head -1)
+
+git grep -lIz -e YOUR_USER -e YOUR_GITHUB_USER -e homelab.tailnet.ts.net -e 100.64.0.1 -e example.com -e America/New_York \
+    -- . ':!README.md' | xargs -0 sed -i \
+  -e "s/YOUR_USER/$LAB/g" -e "s/YOUR_GITHUB_USER/$GH/g" \
+  -e "s/homelab\.tailnet\.ts\.net/$FQDN/g" -e "s/100\.64\.0\.1\b/$TSIP/g" \
+  -e "s#America/New_York#$TZNAME#g" -e "s/example\.com/$DOMAIN/g"
+
+git grep -nE 'YOUR_|tailnet\.ts\.net|example\.com' -- . ':!README.md'   # review what is left
+```
+
+**Hardware limits.** `admin/etc/homelab/limits.conf.default` is sized for a 4-core/8-thread CPU, 16 GB RAM and one NVMe disk: `AllowedCPUs=2-3,6-7` (hyperthread siblings of two cores, see `lscpu -e`), `MemoryHigh`/`MemoryMax`, and `IOReadBandwidthMax=/dev/nvme0n1 150M` (check your device with `lsblk`; the unit tests accept only whole-disk device names). Adjust these before step 5, or later with `lab limits set KEY VALUE --persist`.
+
+Commit your customised copy to your own repo (private is fine) so Renovate and your history track *your* values. Never commit anything from `~/.config/homelab`.
+
+## 3. Verify the repo on your workstation (no root, no cluster)
+
+```bash
+kubectl kustomize k8s >/dev/null           # renders
+tests/static/check-manifests.sh            # tiers, ClusterIPs, hostPaths, secrets, hardening, memory budget
+tests/static/check-images.sh               # every image is name:tag@sha256 and one of the verified pins
+tests/static/check-admin.sh                # syntax, shellcheck, visudo, no sudoers wildcards, admin dry-runs
+python3 -m pytest -q tests/unit            # lab CLI: detector, limits, state, tiers, bootstrap
+for f in $(git ls-files '*.sh'); do bash -n "$f" && shellcheck -S warning -x "$f"; done
+```
+
+All of these run on any OS with the tools installed (PyYAML is needed for checks 2-16 in `check-manifests.sh`).
+
+## 4. Install the userland (as your normal user)
+
+```bash
+bin/install-userland.sh
+```
+
+Installs the `lab` CLI to `~/.local/bin`, the user units (game watcher, temperature guard, Beszel agent), a default `~/.config/homelab/lab.env`, and stages `admin/` and `k8s/` under `~/.local/share/homelab/`. It is idempotent and needs no root. Check with `lab status` (k3s is absent at this point, which is expected).
+
+## 5. Run the root setup (once, as root via sudo)
+
+```bash
+sudo ./admin/admin-setup.sh --dry-run      # prints what it would do, changes nothing
+sudo ./admin/admin-setup.sh                # the real run; asks to confirm, logs to /var/log/homelab-admin-setup-*.log
+```
+
+It must be started with `sudo` from the user named in `LAB_USER` (`SUDO_USER` is checked). In one idempotent run it:
+
+1. preflights (root, OS, cgroup v2, GPU driver, free ports 6443/11434, `pacman -Si` can see every package; run `sudo pacman -Syu` first if it complains) and records hashes of existing hardening files so it can prove it did not touch them;
+2. installs packages with `pacman -S --needed` (never `-Sy`): Ollama (+ Vulkan or CUDA backend), restic, rclone, AdGuard Home, sqlite, postgresql-libs;
+3. creates `/srv/lab/<app>` directories with the right owners (database dirs get `chattr +C`) and the `homelab.slice` with its memory/CPU/IO caps and the cgroup layout k3s runs under;
+4. installs k3s at a pinned, checksum-verified version with a hardened config (`/etc/rancher/k3s/config.yaml`), sysctls, kernel modules, and an nftables table that keeps pod and service networks off the LAN;
+5. opens only the ufw ports it needs on `tailscale0` (443, 8443-8453, DNS 53 on your Tailscale IP);
+6. installs Ollama bound to `127.0.0.1:11434` with a socket proxy for the pods, the `lab-root` helper and its single sudoers file (checked with `visudo -cf` first), and the backup and restore-verify timers;
+7. writes your kubeconfig to `~/.kube/config` (0600), publishes each app with `tailscale serve --https=<port>`, enables lingering for your user, and prints a PASS/WARN/FAIL self-check table.
+
+Do not continue past a FAIL. If it warns that Tailscale HTTPS is not serving yet, enable HTTPS certificates in the Tailscale admin console and run `sudo tailscale cert <your FQDN>`, then re-run the script (it is safe to re-run). Options: `--yes` (no prompt), `--reset-k3s` (move an old cluster aside), `--edge-auth` / `--no-edge-auth` (Authelia + Caddy in front of Glance; optional, leave it off until you have tried the rest of the stack).
+
+To undo: `sudo ./admin/admin-undo.sh` (add `--dry-run` first).
+
+## 6. Bootstrap secrets and users (as your normal user, no sudo)
+
+```bash
+lab apply                    # kubectl apply -k k8s
+lab bootstrap --dry-run      # shows every step
+lab bootstrap                # interactive where needed
+sudo ./admin/admin-setup.sh  # once more: gives AdGuard Home its user and starts it on your Tailscale IP
+lab status && lab urls
+```
+
+`lab bootstrap` is idempotent and generates everything locally: random passwords and keys for Postgres, Gitea, Authelia, Grafana, Gatus and ntfy, the scoped kubeconfig used by the game watcher, the Beszel agent pairing, an Authelia argon2id and an AdGuard bcrypt hash (computed in a throwaway pod), a Gitea admin and mirror token, and the Ollama model pull. Values land in `~/.config/homelab/` as 0600 files (`credentials.env` has the logins) and are never printed or committed. Nothing in the repo carries a real secret; `tests/static/check-manifests.sh` fails on any literal secret in a manifest.
+
+Useful day-to-day: `lab pause` / `lab resume` (also automatic around games), `lab off [--hard]` / `lab on`, `lab up|down monitoring|media`, `lab limits`, `lab notify`, `lab headlamp-token`. `lab help` lists everything.
+
+## 7. Optional: Cloudflare Tunnel + Access
+
+Skip this if tailnet-only is enough. The `cloudflared` Deployment ships in the manifests and sits idle until it has a token; it only makes outbound connections.
+
+1. In Cloudflare Zero Trust, create a **Tunnel** (remotely managed) and copy its **token**.
+2. Save it where `lab bootstrap` looks, readable only by you:
+
+   ```bash
+   # subshell: umask 077 does not leak into your shell, and the token is typed at a hidden prompt (not in history)
+   ( umask 077; mkdir -p ~/.config/homelab; read -rsp 'Tunnel token: ' t && printf '%s' "$t" > ~/.config/homelab/cloudflared.token; echo; unset t )
+   lab bootstrap          # creates secret lab/cloudflared-token and restarts the deployment on change
+   ```
+
+   `lab bootstrap` refuses a token file that is a symlink, not yours, group/world-readable, or over 4 KiB.
+3. In the tunnel's **Public Hostnames**, map the names you want (`home.example.com` -> Glance, `chat.example.com` -> Open WebUI, `status.example.com` -> Gatus, `git.example.com` -> Gitea, `media.example.com` -> Jellyfin) to the in-cluster services, for example `http://glance.lab.svc.cluster.local:8080` (see `k8s/apps/*/service.yaml` for names and ports).
+4. Put a Cloudflare **Access** application with an allow policy (your identity provider or one-time PIN) in front of every hostname. Your team domain looks like `YOUR_TEAM.cloudflareaccess.com`; none of this lives in the repo.
+5. Keep your account ID, zone ID and tunnel ID out of the repo; only the token file above is used.
+6. **Create the Open WebUI admin account over the Tailnet first.** Open Open WebUI through its tailnet address and register the admin user *before* you map `chat.example.com` publicly. The first account to sign up becomes the admin, so an exposed, unclaimed instance could be claimed by a stranger.
+
+## 8. Optional: off-site backups
+
+Nightly restic runs from a read-only snapshot of `/srv` at 03:30 (local repo, 3 days) and a monthly restore test sends an ntfy message. Copy `sudo cat /root/.config/homelab/restic.pass` into a password manager that is *not* on this machine. The Google Drive copy and the macOS pull are set up in [macos/README.md](macos/README.md); the launchd label there is `com.example.homelab-drive-sync`, rename it to your own reverse-DNS if you like.
+
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `bin/` | `lab` CLI (`lab`, `lab.py`), `install-userland.sh`, `gitea-mirror.sh` |
+| `admin/` | the only root-touching code: `admin-setup.sh`, `admin-undo.sh`, `libexec/` helpers, `etc/` files mirrored onto the host, `versions.env` pins |
+| `k8s/` | kustomize tree (`kubectl apply -k k8s`); every image pinned `tag@digest` in `k8s/kustomization.yaml` |
+| `systemd/user/` | game watcher, temp guard, Beszel agent |
+| `macos/` | launchd agent that pulls the off-site backup to a Mac |
+| `tests/` | `unit/` and `static/` run anywhere; `e2e/` is for the machine itself |
+
+## License
+
+[MIT](LICENSE). To report a security issue, see [SECURITY.md](SECURITY.md).

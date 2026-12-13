@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: gatus
+  namespace: lab
+  labels:
+    app.kubernetes.io/name: gatus
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.0.53
+  selector:
+    app.kubernetes.io/name: gatus
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
