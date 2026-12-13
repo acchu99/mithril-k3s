@@ -23,7 +23,7 @@ CONF_DIR = os.path.join(HOME, ".config/homelab")
 STATE_DIR = os.path.join(HOME, ".local/state/homelab")
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 LOCK_FILE = os.path.join(STATE_DIR, "lock")
-MEM_LIMIT_MIB = 2800  # `lab mem` idle working-set limit
+MEM_LIMIT_MIB = int(os.environ.get("LAB_MEM_LIMIT_MIB", "2800"))  # `lab mem` idle working-set limit (always tier)
 EVENTS_LOG = os.path.join(STATE_DIR, "events.log")
 LIMITS_CONF = "/etc/homelab/limits.conf"
 LAB_ROOT = "/usr/local/libexec/homelab/lab-root"
@@ -61,7 +61,10 @@ URLS = [  # name, serve port, tier (Phases 2-4 entries answer once their milesto
 ]
 SLICE_KEYS = ["AllowedCPUs", "CPUQuota", "MemoryHigh", "MemoryMax", "MemorySwapMax",
               "IOReadBandwidthMax", "IOWriteBandwidthMax"]
-OTHER_KEYS = ["OLLAMA_MAX_LOADED_MODELS", "OLLAMA_KEEP_ALIVE", "PauseAboveC", "ResumeBelowC"]
+# not applied to the slice as they are: the Active* keys are the `lab resume` memory profile (paused = the plain
+# Memory* keys), HostReserveMiB bounds MemoryMax; changing any of them needs --persist
+OTHER_KEYS = ["ActiveMemoryHigh", "ActiveMemoryMax", "HostReserveMiB",
+              "OLLAMA_MAX_LOADED_MODELS", "OLLAMA_KEEP_ALIVE", "PauseAboveC", "ResumeBelowC"]
 DRY = False
 
 
@@ -175,25 +178,53 @@ def _bytes(v):
     return int(v[:-1]) * (1024 ** 3 if v[-1] == "G" else 1024 ** 2)
 
 
+UNCAPPED = ("", "unset", "infinity")   # any cap key may be empty, `unset` or `infinity`: no cap
+DEFAULT_HOST_RESERVE_MIB = 1024         # RAM MemoryMax may never take from the host (HostReserveMiB overrides)
+
+
+def _uncapped(v):
+    return v in UNCAPPED
+
+
 def _cpus(v):
+    """AllowedCPUs list -> set of ids. Syntax and order only; the ids are checked against the online CPUs."""
     out = set()
     for part in v.split(","):
-        m = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+        m = re.fullmatch(r"(0|[1-9]\d{0,4})(?:-(0|[1-9]\d{0,4}))?", part)
         if not m:
             raise ValueError(f"bad AllowedCPUs item {part!r}")
         a, b = int(m.group(1)), int(m.group(2) or m.group(1))
-        if not 0 <= a <= b <= 7:
-            raise ValueError("AllowedCPUs must be within 0-7 and ordered")
+        if a > b:
+            raise ValueError(f"AllowedCPUs range {part!r} is not ordered")
         out.update(range(a, b + 1))
     return out
 
 
 def _online_cpus():
+    """The CPUs online on THIS machine (kernel list); the CPU count if the file is unreadable."""
     try:
         with open("/sys/devices/system/cpu/online") as f:
             return _cpus_loose(f.read().strip())
+    except (OSError, ValueError):
+        return set(range(os.cpu_count() or 1))
+
+
+def _cpu_list(ids):
+    """{0,1,2,5} -> '0-2,5'"""
+    out, ids = [], sorted(ids)
+    while ids:
+        a = b = ids.pop(0)
+        while ids and ids[0] == b + 1:
+            b = ids.pop(0)
+        out.append(str(a) if a == b else f"{a}-{b}")
+    return ",".join(out)
+
+
+def _is_block(path):
+    try:
+        return stat.S_ISBLK(os.stat(path).st_mode)
     except OSError:
-        return None
+        return False
 
 
 def _cpus_loose(v):
@@ -216,54 +247,65 @@ def _memtotal():
 
 
 def validate_limits(conf, online=None, memtotal=None, check_device=True):
-    """Return list of error strings for a full key->value dict (spec section 6)."""
+    """Return list of error strings for a full key->value dict. The same rules as lab-root's validate_one, which
+    re-checks everything as root. An empty value, `unset` or `infinity` means "no cap" for any cap key."""
     errs = []
     known = set(SLICE_KEYS) | set(OTHER_KEYS)
     for k in conf:
         if k not in known:
             errs.append(f"unknown key {k}")
+    if online is None:
+        online = _online_cpus()
     cpus = set()
-    try:
-        if "AllowedCPUs" in conf:
+    if not _uncapped(conf.get("AllowedCPUs", "")):
+        try:
             cpus = _cpus(conf["AllowedCPUs"])
-            if online is None:
-                online = _online_cpus()
-            if online is not None and not cpus <= online:
-                errs.append("AllowedCPUs not a subset of online CPUs")
-    except ValueError as e:
-        errs.append(str(e))
-    if "CPUQuota" in conf:
-        m = re.fullmatch(r"(\d{2,3})%", conf["CPUQuota"])
+            if not cpus <= online:
+                errs.append(f"AllowedCPUs not a subset of the online CPUs ({_cpu_list(online)})")
+        except ValueError as e:
+            errs.append(str(e))
+    if not _uncapped(conf.get("CPUQuota", "")):
+        m = re.fullmatch(r"([1-9]\d{1,5})%", conf["CPUQuota"])
         if not m:
             errs.append("CPUQuota must look like 200%")
         else:
-            v = int(m.group(1))
-            if v < 10 or (cpus and v > 100 * len(cpus)):
-                errs.append("CPUQuota out of range (10% .. 100% x allowed CPUs)")
+            n = len(cpus) or len(online)
+            if not 10 <= int(m.group(1)) <= 100 * n:
+                errs.append(f"CPUQuota out of range (10% .. {100 * n}% = 100% x allowed CPUs)")
+    mt = memtotal if memtotal is not None else _memtotal()
+    M = 1024 ** 2
+    reserve = DEFAULT_HOST_RESERVE_MIB * M
+    if "HostReserveMiB" in conf:
+        if re.fullmatch(r"[1-9]\d{2,6}", conf["HostReserveMiB"]) and int(conf["HostReserveMiB"]) >= 512:
+            reserve = int(conf["HostReserveMiB"]) * M
+        else:
+            errs.append("HostReserveMiB must be an integer >= 512")
     mem = {}
-    for k in ("MemoryHigh", "MemoryMax", "MemorySwapMax"):
-        if k in conf:
-            if re.fullmatch(r"\d+[MG]", conf[k]):
+    for k in ("MemoryHigh", "MemoryMax", "MemorySwapMax", "ActiveMemoryHigh", "ActiveMemoryMax"):
+        if not _uncapped(conf.get(k, "")):
+            if re.fullmatch(r"[1-9]\d{0,6}[MG]", conf[k]):
                 mem[k] = _bytes(conf[k])
             else:
-                errs.append(f"{k} must match ^\\d+(M|G)$")
+                errs.append(f"{k} must be <n>M, <n>G or infinity")
     G = 1024 ** 3
-    if "MemoryHigh" in mem and mem["MemoryHigh"] < G:
-        errs.append("MemoryHigh must be >= 1G")
-    if "MemoryHigh" in mem and "MemoryMax" in mem and mem["MemoryMax"] < mem["MemoryHigh"]:
-        errs.append("MemoryMax must be >= MemoryHigh")
-    mt = memtotal if memtotal is not None else _memtotal()
-    if "MemoryMax" in mem and mt and mem["MemoryMax"] > mt - 4 * G:
-        errs.append("MemoryMax must be <= MemTotal - 4 GiB")
-    if "MemorySwapMax" in mem and mem["MemorySwapMax"] > 4 * G:
-        errs.append("MemorySwapMax must be <= 4G")
+    for hi, mx in (("MemoryHigh", "MemoryMax"), ("ActiveMemoryHigh", "ActiveMemoryMax")):
+        if hi in mem and mem[hi] < G:
+            errs.append(f"{hi} must be >= 1G")
+        if mx in mem and mem[mx] < G:
+            errs.append(f"{mx} must be >= 1G")
+        if hi in mem and mx in mem and mem[mx] < mem[hi]:
+            errs.append(f"{mx} must be >= {hi}")
+        if mx in mem and mt and mem[mx] > mt - reserve:
+            errs.append(f"{mx} must be <= MemTotal - HostReserveMiB ({(mt - reserve) // M}M)")
+    if "MemorySwapMax" in mem and mt and mem["MemorySwapMax"] > mt:
+        errs.append("MemorySwapMax must be <= MemTotal")
     for k in ("IOReadBandwidthMax", "IOWriteBandwidthMax"):
-        if k in conf:
-            m = re.fullmatch(r"(/dev/(?:nvme\d+n\d+|sd[a-z])) \d+M", conf[k])
-            if not m:
-                errs.append(f"{k} must look like '/dev/nvme0n1 150M'")
-            elif check_device and not os.path.exists(m.group(1)):
-                errs.append(f"{k}: device {m.group(1)} does not exist")
+        if not _uncapped(conf.get(k, "")):
+            m = re.fullmatch(r"(/dev/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*) [1-9]\d{0,8}[KMG]", conf[k])
+            if not m or ".." in m.group(1) or re.search(r"/\.(/|$)", m.group(1)):
+                errs.append(f"{k} must look like '/dev/<block device> 150M' (or infinity)")
+            elif check_device and not _is_block(m.group(1)):
+                errs.append(f"{k}: {m.group(1)} is not a block device")
     if "OLLAMA_MAX_LOADED_MODELS" in conf and conf["OLLAMA_MAX_LOADED_MODELS"] not in ("1", "2"):
         errs.append("OLLAMA_MAX_LOADED_MODELS must be 1 or 2")
     if "OLLAMA_KEEP_ALIVE" in conf and not re.fullmatch(r"-1|0|\d+[smh]", conf["OLLAMA_KEEP_ALIVE"]):
@@ -307,7 +349,9 @@ def cmd_limits(args):
         lv = live.get(k, "-")
         if k == "CPUQuota":
             lv = live.get("CPUQuotaPerSecUSec", "-")
-        print(f"{k:<26}{conf.get(k, '-'):<24}{lv:<24}{usage.get(k, '')}")
+        cv = conf.get(k)
+        cv = "-" if cv is None else (cv or "infinity")
+        print(f"{k:<26}{cv:<24}{lv or 'infinity':<24}{usage.get(k, '')}")
     for k, v in usage.items():
         if k not in SLICE_KEYS + OTHER_KEYS:
             print(f"  {k}: {v}")
@@ -345,6 +389,8 @@ def limits_set(args):
     if len(args) != 2:
         raise LabError("usage: lab limits set KEY VALUE [--persist]", 2)
     key, value = args
+    if key in SLICE_KEYS + ["ActiveMemoryHigh", "ActiveMemoryMax"] and _uncapped(value):
+        value = "infinity"   # one spelling for "no cap": `lab limits set MemoryMax infinity` (or unset / '')
     conf = read_limits() or read_limits(default_limits_path())
     merged = dict(conf)
     merged[key] = value

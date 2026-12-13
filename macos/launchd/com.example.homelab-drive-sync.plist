@@ -3,7 +3,7 @@
 <!--
   homelab off-site copy #2: mirror the restic repo from Google Drive to this MacBook, daily when awake.
   TEMPLATE: replace __HOME__ (your macOS home directory) and __RCLONE__ (output of `command -v rclone`) before loading;
-  see macos/README.md. Pull from Drive only: no SSH to the laptop, no keys, works while the laptop sleeps.
+  see macos/README.md. Pull from Drive only: no SSH to the lab host, no keys, works while the lab host sleeps.
   launchd runs a missed StartCalendarInterval job once when the Mac wakes.
   rclone sync makes the local copy match Drive; anything it would delete or overwrite is moved to
   __HOME__/Backups/homelab-restic-trash/<date> instead (protects against a wiped/corrupted remote). The restic data

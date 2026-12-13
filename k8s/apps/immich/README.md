@@ -2,7 +2,7 @@
 
 Deferred until you have a large data disk. Immich idles at ~1.1-1.5 GiB, spikes past 2.5 GiB
 while indexing, and adds 10-20% of the library in thumbnails/encoded video: on a small system disk with limited
-headroom and a 4-6 GiB `homelab.slice`, that risks OOM kills and a full `/`. The manifests are here so enabling it
+headroom and a small `homelab.slice` (for example the `compact` profile's 4-6 GiB), that risks OOM kills and a full `/`. The manifests are here so enabling it
 is a one-day job, not a project.
 
 What is staged (all `homelab/tier: manual`, never touched by `lab pause`/`resume`/`up`/`down`):

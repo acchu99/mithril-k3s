@@ -15,7 +15,7 @@ Do NOT load: other stages, any Cloudflare account detail you were not given. Nev
 2. Confirm the Open WebUI admin account was created over the tailnet before `chat.` is mapped (the first sign-up becomes admin).
 3. The token goes in `~/.config/homelab/cloudflared.token` (0600, owned by the owner, regular file, at most 4096 bytes), typed at a hidden prompt, then `lab bootstrap --dry-run`, then `lab bootstrap`. You never see it.
 4. For each hostname, make sure a Gatus canary exists in `k8s/apps/gatus/config.yaml` that expects `[STATUS] == 302` with `ignore-redirect: true` (the five shipped ones are `access-home`, `access-chat`, `access-status`, `access-git`, `access-media`). Add one per new hostname; remove the canary when the hostname is removed. Update Glance links if needed.
-5. Run the checks in `../../_shared/checks.md`. The tunnel Deployment itself is already in the manifests and must stay inside the `always`-tier rules (it contributes 32 Mi requests and 128 Mi limits to the always tier).
+5. Run the checks in `../../_shared/checks.md`, the memory budget in the owner's mode (default, `HOMELAB_PROFILE=compact` or `HOMELAB_MEM_BUDGET_MI`; ask which). The tunnel Deployment itself is already in the manifests and must stay inside the `always`-tier rules (it contributes 32 Mi requests and 128 Mi limits to the always tier).
 6. Hand the owner the fail-closed verification commands from the reference and ask for the output; do not run them against the owner's domain yourself unless they asked you to.
 
 ## Outputs

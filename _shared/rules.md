@@ -26,8 +26,9 @@ Applies to every stage. The one-line versions are in [AGENTS.md](../AGENTS.md).
 
 ## 4. Do not weaken checks
 
-- The static checks encode the design (memory budget, tiers, hardening, ClusterIPs, sudoers without wildcards). If one fails, fix the change.
-- If a limit truly must change (for example more RAM), change the number, the code that uses it, the check and the docs together, and say why in your report.
+- The static checks encode the design (tiers, hardening, ClusterIPs, sudoers without wildcards, and the memory budget of the profile in use). If one fails, fix the change.
+- Hardware sizing is the owner's choice, not a rule of the repo: `full-host` (the default) caps nothing and `check-manifests.sh` then only reports the memory totals; `compact` (`HOMELAB_PROFILE=compact`) keeps the 16 GiB shared-desktop budget of 6144 MiB; an owner can set their own ceiling with `HOMELAB_MEM_BUDGET_MI`. Find out which one applies (ask, or read `/etc/homelab/limits.conf`); never assume a machine, and never raise a ceiling just to make a check pass.
+- If a check or a limit truly must change, change the number, the code that uses it, the check and the docs together, and say why in your report. Loosening the validators in `lab-root` / `lab.py` is the same: they keep every value pattern-checked, because `lab-root` runs as root.
 - NetworkPolicy is not enforced (`disable-network-policy: true`). Never describe the cluster as segmented or add policies and claim isolation.
 - The sudoers file `admin/etc/sudoers.d/50-homelab` must stay wildcard-free with fixed arguments. Never widen it.
 

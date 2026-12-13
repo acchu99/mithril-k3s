@@ -19,8 +19,8 @@ Work top to bottom; skip a row only when its "when" does not apply. Each row nam
 
 ## Decide before writing YAML
 
-- **Tier.** Anything that must survive gaming: `always`, and it counts against the paused caps (always-tier limits <= 3584 Mi, requests <= 1024 Mi). Most apps: `pause`. Heavy and occasional: `ondemand` in group `monitoring` or `media`; a new group means editing `GROUPS` in the check, `ONDEMAND_GROUPS` in `bin/lab.py` and tests. Not ready or too big: `manual` at `replicas: 0`, like Immich.
-- **Memory.** Start from the template's `64Mi` request and `256Mi` limit and measure; then fit under the check 6 caps ([manifest-rules.md](manifest-rules.md)). Requests must equal limits only for `homelab-core` pods (Guaranteed QoS); other apps stay Burstable.
+- **Tier.** Anything that must survive gaming: `always`, and on a `compact` profile it counts against the paused caps (always-tier limits <= 3584 Mi, requests <= 1024 Mi; `HOMELAB_PROFILE=compact`). On `full-host` there is no paused cap unless the owner set one. Most apps: `pause`. Heavy and occasional: `ondemand` in group `monitoring` or `media`; a new group means editing `GROUPS` in the check, `ONDEMAND_GROUPS` in `bin/lab.py` and tests. Not ready or too big: `manual` at `replicas: 0`, like Immich.
+- **Memory.** Start from the template's `64Mi` request and `256Mi` limit and measure; then fit the owner's budget in check 6: 6144 Mi on a compact profile, or the ceiling the owner gives you with `HOMELAB_MEM_BUDGET_MI` on the default profile ([manifest-rules.md](manifest-rules.md)). Ask which applies. Requests must equal limits only for `homelab-core` pods (Guaranteed QoS); other apps stay Burstable.
 - **Reachability.** In-cluster only by default. Tailnet: item 10. Public: [stage 04](../../04_cloudflare-access/CONTEXT.md); never publish an app that has no login of its own or Access in front of it.
 - **State.** Prefer the shared Postgres (`postgres` StatefulSet, pause/20) over a new database per app. Run a pause-tier app with `pause-order: "10"` so it stops before and starts after Postgres.
 - **NetworkPolicy** would do nothing here. Say so if asked for isolation.

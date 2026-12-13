@@ -7,12 +7,13 @@ One home per fact. Open the file named here; do not trust a copy elsewhere.
 | Concern | File |
 |---|---|
 | the one root script (21 steps, idempotent) | `admin/admin-setup.sh`; reverse: `admin/admin-undo.sh` (both take `--dry-run`) |
-| version pins, user, tailnet name and IP, serve map, slice active profile, snapshot paths | `admin/versions.env` |
-| caps (CPU, memory, IO, Ollama, thermal) | `admin/etc/homelab/limits.conf.default` (installed to `/etc/homelab/limits.conf` only if absent) |
-| slice and boot application of caps | `admin/etc/systemd/system/homelab.slice`, `lab-limits.service` |
+| version pins, user, tailnet name and IP, serve map, k3s `system-reserved` per profile, snapshot paths | `admin/versions.env` |
+| hardware profiles (caps for CPU, memory incl. the paused and active slice profiles, IO, Ollama, thermal) | `admin/etc/homelab/profiles/full-host.conf` (default, uncapped) and `compact.conf` (shared 16 GiB desktop). `admin-setup.sh --profile` installs one as `/etc/homelab/limits.conf` only if absent. `limits.conf.default` is a copy of `full-host.conf` |
+| slice and boot application of caps | `admin/etc/systemd/system/homelab.slice` (no caps in the file), `lab-limits.service` (applies `limits.conf` before k3s starts) |
 | root helper (fixed-argument sudo target: slice profiles, limits, btrfs snapshot) | `admin/libexec/lab-root` |
 | only sudo rule | `admin/etc/sudoers.d/50-homelab` |
-| k3s config (CIDRs, `system-reserved`, `max-pods`, disabled add-ons) | `admin/etc/rancher/k3s/config.yaml` |
+| k3s config (CIDRs, `system-reserved` placeholder rendered per profile, `max-pods`, disabled add-ons) | `admin/etc/rancher/k3s/config.yaml` |
+| limits validation (user side) | `validate_limits` in `bin/lab.py`; root side `validate_one` in `admin/libexec/lab-root` (keep them equal) |
 | LAN isolation of pod and service CIDRs | `admin/etc/homelab/lab-fw.nft`, `lab-fw.service` |
 | Ollama host service and socket proxy | `admin/etc/systemd/system/ollama.service.d/10-homelab.conf`, `ollama-proxy.*` |
 | backups | `admin/libexec/homelab-backup`, `homelab-restore-verify`, `homelab-backup-common`; timers in `admin/etc/systemd/system/homelab-*.timer` |

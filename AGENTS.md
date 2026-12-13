@@ -1,6 +1,6 @@
 # mithril-k3s agent workspace
 
-mithril-k3s is a single-node, hardened k3s homelab for Linux: a systemd `homelab.slice` caps everything, apps run in tiers (`always | pause | ondemand | manual`), Ollama runs on the host, access is over Tailscale, Cloudflare Tunnel is optional. This workspace tells any coding agent how to set it up, adapt it, extend it, verify it and fix it without breaking its invariants. It is guidance only; nothing here runs on a machine.
+mithril-k3s is a single-node, hardened k3s homelab for Linux: everything runs in a systemd `homelab.slice` whose caps the owner chooses with a hardware profile (`full-host`, uncapped, is the default; `compact` is for a shared 16 GiB desktop), apps run in tiers (`always | pause | ondemand | manual`), Ollama runs on the host, access is over Tailscale, Cloudflare Tunnel is optional. This workspace tells any coding agent how to set it up, adapt it, extend it, verify it and fix it without breaking its invariants. It is guidance only; nothing here runs on a machine.
 
 ## Where things live
 
@@ -19,7 +19,7 @@ mithril-k3s is a single-node, hardened k3s homelab for Linux: a systemd `homelab
 
 | The task is | Go to |
 |---|---|
-| port to another distro, CPU, disk or GPU; resize caps | [01_adapt-host](stages/01_adapt-host/CONTEXT.md) |
+| port to another distro, CPU, disk or GPU; choose a hardware profile or resize caps | [01_adapt-host](stages/01_adapt-host/CONTEXT.md) |
 | make the repo yours; first install; secrets and users | [02_customize-bootstrap](stages/02_customize-bootstrap/CONTEXT.md) |
 | add or change a Kubernetes app | [03_k8s-app](stages/03_k8s-app/CONTEXT.md) |
 | publish apps through Cloudflare Tunnel + Access | [04_cloudflare-access](stages/04_cloudflare-access/CONTEXT.md) |
@@ -37,5 +37,6 @@ Full text and the reasons: [_shared/rules.md](_shared/rules.md).
 3. Never force-push, never skip hooks, never commit or push unless asked.
 4. Never weaken a check to make it pass. Change the check, the code and the docs together, with the reason.
 5. Run every check in [_shared/checks.md](_shared/checks.md) before you say you are done, and report failures as they are.
+6. Hardware sizing (cores, RAM, caps, memory budget) is the owner's choice, including "no caps at all". Ask which profile they run, or read it from their `limits.conf`; never assume a machine.
 
 Tools that look for a different entry file name: read this file first.

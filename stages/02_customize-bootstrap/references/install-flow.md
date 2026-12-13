@@ -9,18 +9,19 @@ Mirrors README sections 1 to 6. Blocks 1 to 3 touch no machine state beyond the 
 The commands in [checks.md](../../../_shared/checks.md). No root, no cluster, any OS with the tools.
 
 ## 3. Hardware and distro
-If the machine is not CachyOS with an NVIDIA GPU and the shipped CPU layout and RAM, do [stage 01](../../01_adapt-host/CONTEXT.md) before continuing.
+If the machine is not CachyOS with an NVIDIA GPU, do [stage 01](../../01_adapt-host/CONTEXT.md) before continuing. Settle the hardware profile with the owner now: `full-host` (default, nothing capped) or `compact` (shared 16 GiB desktop), and any CPU pinning or IO limits they want. Their choice becomes `--profile` in block 5.
 
 ## 4. Install the userland (normal user, no root, idempotent)
 `bin/install-userland.sh` needs `/usr/bin/python3` >= 3.11. It installs `lab` to `~/.local/bin`, user units (game watcher, temperature guard, Beszel agent), a default `~/.config/homelab/lab.env`, and stages `admin/` and `k8s/` under `~/.local/share/homelab/`. `lab status` afterwards shows k3s absent, which is expected.
 
 ## 5. Root setup (once, via sudo, as the user named in `LAB_USER`)
 ```bash
-./admin/admin-setup.sh --dry-run        # prints "would" lines; needs no root; skips the real preflight
-sudo ./admin/admin-setup.sh             # real run: confirms, logs to /var/log/homelab-admin-setup-<timestamp>.log
+./admin/admin-setup.sh --dry-run --profile full-host   # prints "would" lines; needs no root; skips the real preflight
+sudo ./admin/admin-setup.sh --profile full-host        # real run: confirms, logs to /var/log/homelab-admin-setup-<timestamp>.log
 ```
+Use `--profile compact` (or `HOMELAB_PROFILE=compact`) on a shared 16 GiB desktop; `full-host` is the default when the flag is omitted. The profile installs `/etc/homelab/limits.conf` from `admin/etc/homelab/profiles/<name>.conf` only if that file does not exist yet, and renders the k3s `system-reserved` value (`memory=2Gi` full-host, `memory=11Gi` compact; `admin/versions.env`). It is remembered in `/var/lib/homelab/setup-state`.
 - 21 steps, idempotent: preflight, packages, `/srv/lab` dirs, limits and `lab-root`, units and drop-ins, kernel modules and sysctl, NetworkManager and `lab0`, ufw, Ollama, k3s, kubeconfig, tailscale serve, sudoers, host packages, data dirs and snapshot dir, backup snapshot, backup timers, AdGuard Home, linger and self-check.
-- Options: `--yes` (no prompt), `--reset-k3s` (moves an old cluster aside, deletes nothing), `--edge-auth` / `--no-edge-auth` (Authelia + Caddy in front of Glance; default off, remembered in `/var/lib/homelab/setup-state`).
+- Options: `--profile full-host|compact`, `--yes` (no prompt), `--reset-k3s` (moves an old cluster aside, deletes nothing), `--edge-auth` / `--no-edge-auth` (Authelia + Caddy in front of Glance; default off, remembered in `/var/lib/homelab/setup-state`).
 - The final PASS/WARN/FAIL table is the verdict. Do not continue past a FAIL. If it warns Tailscale HTTPS is not serving yet: enable HTTPS certificates in the Tailscale admin console, run `sudo tailscale cert <fqdn>`, re-run the script.
 - Undo: `./admin/admin-undo.sh --dry-run`, then `sudo ./admin/admin-undo.sh`. Data under `/srv/lab` is kept.
 

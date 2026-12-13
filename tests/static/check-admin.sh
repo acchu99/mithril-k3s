@@ -25,20 +25,65 @@ grep -q 'ManagedOOMMemoryPressure=' admin/etc/systemd/system/homelab.slice && ba
 # shellcheck source=../../admin/versions.env
 . admin/versions.env
 S=admin/etc/sudoers.d/50-homelab; LR=admin/libexec/lab-root; SU=admin/admin-setup.sh; UN=admin/admin-undo.sh
-D=admin/etc/systemd/system; LIM=admin/etc/homelab/limits.conf.default; AGH=$D/adguardhome.service.d/10-homelab.conf
-lim() { sed -n "s/^$1=//p" "$LIM"; }
+D=admin/etc/systemd/system; PROF=admin/etc/homelab/profiles; LIM=admin/etc/homelab/limits.conf.default
+AGH=$D/adguardhome.service.d/10-homelab.conf
+lim() { sed -n "s/^$2=//p" "$PROF/$1.conf"; }   # lim PROFILE KEY
+uncapped() { case $1 in ''|unset|infinity) return 0 ;; *) return 1 ;; esac; }
+mib() { case $1 in *G) echo $(( ${1%G} * 1024 )) ;; *M) echo "${1%M}" ;; esac; }
 # sudoers: exactly the two fixed slice profiles; the snapshot subcommands are root-service only
 [ "$(grep -cE 'lab-root slice (paused|active)(, \\)?$' "$S")" -eq 2 ] && ! grep -qE 'lab-root slice *(,|\\|$)' "$S" \
   && echo "PASS sudoers: slice paused|active only" || bad "sudoers slice rules"
 grep -q 'snapshot-srv' <(grep -v '^#' "$S") && bad "sudoers must not allow snapshot-srv" || echo "PASS sudoers: no snapshot-srv"
-# slice profiles: lab-root literals == versions.env (active) == limits.conf.default == homelab.slice (paused)
-PAUSED="MemoryHigh=$(lim MemoryHigh) MemoryMax=$(lim MemoryMax) MemorySwapMax=$(lim MemorySwapMax)"
-grep -qxF "SLICE_PAUSED=\"$PAUSED\"" "$LR" && echo "PASS lab-root paused profile == limits.conf.default" || bad "lab-root SLICE_PAUSED != limits.conf.default ($PAUSED)"
-grep -qxF "SLICE_ACTIVE=\"MemoryHigh=$SLICE_ACTIVE_MEMORY_HIGH MemoryMax=$SLICE_ACTIVE_MEMORY_MAX MemorySwapMax=$(lim MemorySwapMax)\"" "$LR" \
-  && echo "PASS lab-root active profile == versions.env" || bad "lab-root SLICE_ACTIVE != versions.env"
-for k in MemoryHigh MemoryMax MemorySwapMax; do
-  grep -qx "$k=$(lim "$k")" $D/homelab.slice || bad "homelab.slice $k != limits.conf.default"
-done && echo "PASS homelab.slice static memory == paused profile"
+# hardware profiles: two presets, full-host (default, nothing capped) and compact (shared 16 GiB desktop). limits.conf.default
+# is the full-host preset; the paused/active slice profiles are read from limits.conf by lab-root (no literals there).
+cmp -s "$LIM" "$PROF/full-host.conf" && echo "PASS limits.conf.default == profiles/full-host.conf" || bad "limits.conf.default != profiles/full-host.conf"
+ROOTKEYS="$(sed -n 's/^SLICE_KEYS="\(.*\)"/\1/p' "$LR") $(sed -n 's/^ALL_KEYS="\(.*\)"/\1/p' "$LR")"
+for p in full-host compact; do
+  for k in $(sed -n 's/^\([A-Za-z_]*\)=.*/\1/p' "$PROF/$p.conf"); do
+    case " $ROOTKEYS " in *" $k "*) ;; *) bad "profile $p: key $k is not known to lab-root" ;; esac
+  done
+  for k in OLLAMA_MAX_LOADED_MODELS OLLAMA_KEEP_ALIVE PauseAboveC ResumeBelowC; do
+    [ -n "$(lim "$p" "$k")" ] || bad "profile $p lacks required key $k"
+  done
+done && echo "PASS both profiles: only lab-root keys, required keys present"
+for k in AllowedCPUs CPUQuota MemoryHigh MemoryMax MemorySwapMax ActiveMemoryHigh ActiveMemoryMax IOReadBandwidthMax IOWriteBandwidthMax; do
+  uncapped "$(lim full-host "$k")" || bad "full-host caps $k=$(lim full-host "$k")"
+done && echo "PASS full-host profile caps nothing (cpus, memory, swap, io)"
+# compact: paused <= active, MemoryMax >= MemoryHigh, no machine-specific lines as defaults, host reserve set
+CH=$(mib "$(lim compact MemoryHigh)"); CM=$(mib "$(lim compact MemoryMax)"); AH=$(mib "$(lim compact ActiveMemoryHigh)"); AM=$(mib "$(lim compact ActiveMemoryMax)")
+{ [ -n "$CH" ] && [ -n "$CM" ] && [ -n "$AH" ] && [ -n "$AM" ] && [ "$CM" -ge "$CH" ] && [ "$AM" -ge "$AH" ] && [ "$AH" -ge "$CH" ] && [ "$AM" -ge "$CM" ]; } \
+  && [ -n "$(lim compact MemorySwapMax)" ] && [ -n "$(lim compact HostReserveMiB)" ] && [ -n "$(lim compact CPUQuota)" ] \
+  && echo "PASS compact profile: paused (MemoryHigh/Max) <= active (ActiveMemoryHigh/Max), swap, CPUQuota and host reserve set" || bad "compact profile memory keys"
+for k in AllowedCPUs IOReadBandwidthMax IOWriteBandwidthMax; do
+  [ -z "$(lim compact "$k")" ] || bad "compact sets machine-specific $k as a default (keep it a commented example)"
+  grep -q "^#$k=" "$PROF/compact.conf" || bad "compact lacks the commented $k example"
+done && echo "PASS compact: AllowedCPUs and IO device lines are commented examples"
+# lab-root derives paused/active from limits.conf; nothing hardcoded for one machine
+grep -qE '^SLICE_(PAUSED|ACTIVE)=' "$LR" && bad "lab-root hardcodes a slice profile" || echo "PASS lab-root has no hardcoded slice profile"
+grep -q 'ActiveMemoryHigh' "$LR" && grep -q 'ActiveMemoryMax' "$LR" && grep -q 'HostReserveMiB' "$LR" && ! grep -q 'MemTotal-4GiB\|total - 4096' "$LR" \
+  && echo "PASS lab-root: Active* keys, HostReserveMiB, no fixed 4 GiB host rule" || bad "lab-root slice profile keys / host reserve"
+grep -q '0-7' "$LR" && bad "lab-root assumes CPUs 0-7" || echo "PASS lab-root takes CPU ids from the online CPUs"
+grep -qE '^SLICE_ACTIVE_MEMORY_(HIGH|MAX)=' admin/versions.env && bad "versions.env still carries SLICE_ACTIVE_MEMORY_*" || echo "PASS versions.env has no slice profile literals"
+# the static unit sets no cap (the profile in limits.conf decides, applied by lab-limits.service before k3s starts)
+grep -qE '^(MemoryHigh|MemoryMax|MemorySwapMax|AllowedCPUs|CPUQuota|IORead|IOWrite)' $D/homelab.slice && bad "homelab.slice must not set caps (limits.conf decides)" || echo "PASS homelab.slice sets no caps"
+# k3s system-reserved: one value per profile in versions.env, rendered into config.yaml (never a literal in the repo file)
+CFG=admin/etc/rancher/k3s/config.yaml
+grep -qx '  - "system-reserved=@SYSTEM_RESERVED@"' "$CFG" && ! grep -q 'system-reserved=memory' "$CFG" \
+  && [[ $K3S_SYSTEM_RESERVED_FULL_HOST =~ ^memory=[0-9]+(Mi|Gi)$ ]] && [[ $K3S_SYSTEM_RESERVED_COMPACT =~ ^memory=[0-9]+(Mi|Gi)$ ]] \
+  && echo "PASS k3s system-reserved is rendered per profile ($K3S_SYSTEM_RESERVED_FULL_HOST / $K3S_SYSTEM_RESERVED_COMPACT)" || bad "k3s system-reserved placeholder / versions.env values"
+grep -qF 'profiles/$PROFILE.conf' "$SU" && grep -qF 's/@SYSTEM_RESERVED@/$SYSTEM_RESERVED/' "$SU" && echo "PASS setup installs the chosen profile and renders system-reserved" || bad "setup profile install / render"
+OUT=$(bash "$SU" --dry-run --profile full-host 2>&1)
+grep -q 'profile: full-host (k3s system-reserved '"$K3S_SYSTEM_RESERVED_FULL_HOST"')' <<<"$OUT" && echo "PASS dry-run --profile full-host" || bad "dry-run --profile full-host"
+# the default is full-host unless this machine's setup-state remembers another choice (a workstation has none)
+if [ ! -e /var/lib/homelab/setup-state ] && [ -z "${HOMELAB_PROFILE:-}" ]; then
+  OUT=$(bash "$SU" --dry-run 2>&1)
+  grep -q 'profile: full-host (' <<<"$OUT" && echo "PASS dry-run: full-host is the default profile" || bad "dry-run default profile"
+fi
+OUT=$(bash "$SU" --dry-run --profile compact 2>&1)
+grep -q 'profile: compact (k3s system-reserved '"$K3S_SYSTEM_RESERVED_COMPACT"')' <<<"$OUT" && echo "PASS dry-run --profile compact" || bad "dry-run --profile compact"
+OUT=$(HOMELAB_PROFILE=compact bash "$SU" --dry-run 2>&1)
+grep -q 'profile: compact' <<<"$OUT" && echo "PASS dry-run HOMELAB_PROFILE=compact" || bad "dry-run HOMELAB_PROFILE"
+bash "$SU" --dry-run --profile nonsense >/dev/null 2>&1 && bad "setup accepted an unknown profile" || echo "PASS setup rejects an unknown profile"
 grep -qx "SRV=$SRV_MOUNT" "$LR" && grep -qx "SNAP_DIR=$SNAP_DIR" "$LR" && echo "PASS lab-root SRV/SNAP_DIR == versions.env" || bad "lab-root SRV/SNAP_DIR"
 grep -q 'cmd_snapshot_srv() {' "$LR" && grep -qF 'btrfs subvolume snapshot -r "$SRV" "$SNAP"' "$LR" && echo "PASS lab-root snapshot-srv is read-only, fixed path" || bad "lab-root snapshot-srv"
 grep -q 'rm -rf' <(sed -n '/^cmd_snapshot_cleanup/,/^}/p' "$LR") && bad "snapshot cleanup must not rm -rf" || echo "PASS snapshot cleanup uses btrfs subvolume delete only"

@@ -4,12 +4,23 @@ Run from the repo root. None needs root or a running cluster. Run all of them be
 
 ```bash
 kubectl kustomize k8s >/dev/null           # renders (or: kustomize build k8s >/dev/null)
-tests/static/check-manifests.sh            # checks 1-16: tiers, ClusterIPs, hostPaths, secrets, hardening, memory budget
+tests/static/check-manifests.sh            # checks 1-16: tiers, ClusterIPs, hostPaths, secrets, hardening; memory totals (default, no ceiling)
 tests/static/check-images.sh               # every image is name:tag@sha256 and exactly one of the verified pins
-tests/static/check-admin.sh                # syntax, shellcheck, visudo, no sudoers wildcards, admin dry-runs, backup contracts
-python3 -m pytest -q tests/unit            # lab CLI: detector, limits, state, tiers, bootstrap
+tests/static/check-admin.sh                # syntax, shellcheck, visudo, no sudoers wildcards, both profiles, admin dry-runs, backup contracts
+python3 -m pytest -q tests/unit            # lab CLI: detector, limits (full-host and compact), state, tiers, bootstrap, lab-root
 for f in $(git ls-files '*.sh'); do bash -n "$f" && shellcheck -S warning -x "$f"; done
+python3 -I _tools/links.py                 # every markdown link and Inputs path resolves (0 broken)
 ```
+
+The memory budget of `check-manifests.sh` depends on the owner's hardware, so run it in the mode that matches their profile (and in the default mode as well):
+
+```bash
+tests/static/check-manifests.sh                              # default / full-host: totals reported, no ceiling
+HOMELAB_PROFILE=compact tests/static/check-manifests.sh      # compact (16 GiB shared desktop): limits <= 6144 Mi, always <= 3584 Mi, requests <= 3584 Mi
+HOMELAB_MEM_BUDGET_MI=6144 tests/static/check-manifests.sh   # an explicit ceiling in MiB for "every non-manual workload up" (any number)
+```
+
+Each run prints `6 memory budget mode: ...` so the report can say which budget was applied. If you do not know the owner's profile, ask; do not pick a ceiling yourself.
 
 Before the first commit of new files, `git ls-files` does not list them: add them with `git add -N <path>` (intent to add, nothing is committed) or run `shellcheck` on them by path.
 
@@ -26,7 +37,7 @@ Before the first commit of new files, `git ls-files` does not list them: add the
 |---|---|
 | `check-manifests.sh` | 1 renders; 2 no untagged or `:latest` image; 3 Recreate strategy, tier labels, cpu and memory requests and limits on every container, readinessProbe on non-CronJob containers; 4 static ClusterIPs unique and as expected; 5 no Secret carries data; 6 memory budget; 7 tier convention; 8 PriorityClasses; 9 `lab-pauser` RBAC and its admission policy; 10 core and ondemand classes by name; 11 tier and pause order of known apps; 12 hostPath only under `/srv/lab/`, type Directory or File; 13 no literal secret env; 14 container hardening; 15 `pg-dump` CronJob contract; 16 every tailscale serve target is a rendered Service |
 | `check-images.sh` | every rendered image is `name:tag@sha256:<64 hex>`; the `images:` block of `k8s/kustomization.yaml` equals the verified table in the script (18 pins); every pin is used; no manifest under `k8s/` carries its own digest |
-| `check-admin.sh` | `bash -n` and shellcheck on `admin/` scripts; `visudo -cf`; no `*` in sudoers; `--dry-run` of setup and undo; slice profiles equal across `limits.conf.default`, `homelab.slice`, `lab-root`, `versions.env`; ufw serve range `443,8443:8453`; backup timers and lock contract; retention numbers; AdGuard template has no credentials |
-| `tests/unit` | `lab` limits validation, tier ordering for pause and resume, state file, game detector, bootstrap steps (against a fake kubectl), `lab-root` |
+| `check-admin.sh` | `bash -n` and shellcheck on `admin/` scripts; `visudo -cf`; no `*` in sudoers; `--dry-run` of setup and undo (including `--profile compact` and `HOMELAB_PROFILE`); both profile files only use `lab-root` keys, `full-host` caps nothing, `compact` keeps AllowedCPUs and IO device lines as commented examples, `limits.conf.default` equals `full-host.conf`, `homelab.slice` sets no caps, `lab-root` has no hardcoded slice profile, `system-reserved` is rendered per profile; ufw serve range `443,8443:8453`; backup timers and lock contract; retention numbers; AdGuard template has no credentials |
+| `tests/unit` | `lab` limits validation in both modes (uncapped full-host: empty/`infinity` caps, CPU ids above 7, any block device, quotas above 800%, big `MemoryMax`; compact: the 16 GiB limits and rejections), tier ordering for pause and resume, state file, game detector, bootstrap steps (against a fake kubectl), `lab-root` (fake `systemctl`, temp conf, meminfo, online-CPU file and block-device hooks; no real device needed) |
 
 Failure lines start with `FAIL`. Quote them in your report. Full per-stage guidance on reading failures: [05 troubleshooting](../stages/05_validate-restore/references/troubleshooting.md).

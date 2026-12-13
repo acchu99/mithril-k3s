@@ -4,7 +4,7 @@ The flow in one line: adapt the host, make the repo yours, extend or expose it, 
 
 | Stage | Job |
 |---|---|
-| `01_adapt-host` | port to other distro, hardware, GPU; size the caps |
+| `01_adapt-host` | port to other distro, hardware, GPU; choose the hardware profile and caps |
 | `02_customize-bootstrap` | replace placeholders, dry-run setup, bootstrap secrets |
 | `03_k8s-app` | add or change an app within the tier and memory rules |
 | `04_cloudflare-access` | optional public hostnames behind Cloudflare Access |

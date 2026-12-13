@@ -3,9 +3,15 @@
 # 7 tier convention, 8 PriorityClasses, 9 lab-pauser least privilege + CronJob admission policy (Phases 2-4, M0).
 # 10-16 Phases 2-4 apps: core/ondemand classes, tiers + pause order, hostPaths, no literal secrets, container
 # hardening, pg_dump CronJob contract, tailscale serve targets; check 4 covers the .56-.63 ClusterIPs and check 6
-# the per-tier memory budget. Image pins: check-images.sh.
+# the memory budget. Image pins: check-images.sh.
+# Memory budget (check 6) depends on the hardware you chose, never on a built-in machine:
+#   (default)                          full-host: print the totals, enforce only requests <= limits per container
+#   HOMELAB_PROFILE=compact            the 16 GiB shared-desktop preset: always-tier requests <= 1024 Mi, always limits <= 3584 Mi
+#                                      (paused MemoryHigh), all non-manual requests <= 3584 Mi, limits <= 6144 Mi (active MemoryMax)
+#   HOMELAB_MEM_BUDGET_MI=<MiB>        an explicit ceiling for the limits of every non-manual workload up at once;
+#                                      replaces the 6144 of the compact preset when both are set
 # Needs kubectl or kustomize; structural checks (2-9) also need python3 with PyYAML
-# (skipped with a WARN if PyYAML is missing, e.g. on the laptop). Optional: kubeconform.
+# (skipped with a WARN if PyYAML is missing, e.g. on a bare host). Optional: kubeconform.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 fail=0
@@ -31,7 +37,7 @@ if ! python3 -c 'import yaml' 2>/dev/null; then
 fi
 
 python3 -I - "$out" <<'PY' || fail=1
-import sys, re, yaml
+import sys, os, re, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 bad = []
 def mem(s):
@@ -101,6 +107,8 @@ for d in docs:
             for e in c.get("env", []):
                 if re.search(r"(PASSWORD|PASSWD|SECRET|TOKEN|_KEY)$", e["name"]) and "value" in e:
                     bad.append(f"13 {n}/{c['name']}: env {e['name']} has a literal value (use secretKeyRef)")
+            if all(res in r.get(s, {}) for s in ("requests", "limits") for res in ("memory", "cpu")):
+                if mem(r["requests"]["memory"]) > mem(r["limits"]["memory"]): bad.append(f"6 {n}/{c['name']}: memory request above its limit")
             if not init and tier in budget:
                 budget[tier][0] += mem(r["requests"]["memory"]); budget[tier][1] += mem(r["limits"]["memory"])
         if ps.get("hostNetwork") or ps.get("hostPID") or ps.get("hostIPC"): bad.append(f"14 {n}: host namespaces")
@@ -154,16 +162,28 @@ else:
     if v.get("failurePolicy") != "Fail" or "Deny" not in vapb[0]["spec"].get("validationActions", []): bad.append("9 VAP must fail closed and Deny")
     if "system:serviceaccount:lab:lab-pauser" not in str(v.get("matchConditions")): bad.append("9 VAP must match the lab-pauser SA")
     if "object.spec.jobTemplate == oldObject.spec.jobTemplate" not in str(v.get("validations")): bad.append("9 VAP must pin spec.jobTemplate")
-# 6 memory budget. Paused/gaming: only always runs, inside the paused slice (MemoryHigh 3584M) with a small
-# working set (AC5). Everything but manual up at once: requests fit k3s allocatable (15Gi - system-reserved 11Gi
-# ~ 4Gi; 512Mi kept spare), limits fit the active slice (MemoryMax 6G).
+# 6 memory budget. The ceilings come from the hardware profile you chose (see the header): the compact preset
+# (HOMELAB_PROFILE=compact) keeps the paused/gaming state (only always runs, inside MemoryHigh 3584M, small working set)
+# and "everything but manual up" (requests fit k3s allocatable, 15Gi - system-reserved 11Gi ~ 4Gi with 512Mi spare;
+# limits fit the active MemoryMax 6G); HOMELAB_MEM_BUDGET_MI sets one explicit ceiling for those limits. Without
+# either (full-host) the totals are only reported. Every mode keeps requests <= limits for each container.
 a_req, a_lim = budget["always"]
 up_req = sum(budget[t][0] for t in ("always", "pause", "ondemand"))
 up_lim = sum(budget[t][1] for t in ("always", "pause", "ondemand"))
-if a_req > 1024: bad.append(f"6 always-tier requests {a_req}Mi > 1Gi")
-if a_lim > 3584: bad.append(f"6 always-tier limits {a_lim}Mi > paused MemoryHigh 3584Mi")
-if up_req > 3584: bad.append(f"6 requests with every non-manual workload up {up_req}Mi > 3.5Gi (allocatable ~4Gi)")
-if up_lim > 6144: bad.append(f"6 limits with every non-manual workload up {up_lim}Mi > active MemoryMax 6Gi")
+profile = os.environ.get("HOMELAB_PROFILE", "")
+explicit = os.environ.get("HOMELAB_MEM_BUDGET_MI", "")
+if profile not in ("", "full-host", "compact"): bad.append(f"6 HOMELAB_PROFILE {profile!r}: want full-host or compact")
+if explicit and not re.fullmatch(r"[1-9]\d*", explicit): bad.append(f"6 HOMELAB_MEM_BUDGET_MI {explicit!r}: want a positive integer (MiB)")
+ceiling = int(explicit) if re.fullmatch(r"[1-9]\d*", explicit) else (6144 if profile == "compact" else None)
+if profile == "compact":
+    if a_req > 1024: bad.append(f"6 always-tier requests {a_req}Mi > 1Gi")
+    if a_lim > 3584: bad.append(f"6 always-tier limits {a_lim}Mi > paused MemoryHigh 3584Mi")
+    if up_req > 3584: bad.append(f"6 requests with every non-manual workload up {up_req}Mi > 3.5Gi (allocatable ~4Gi)")
+if ceiling is not None and up_lim > ceiling: bad.append(f"6 limits with every non-manual workload up {up_lim}Mi > memory budget {ceiling}Mi")
+if explicit and ceiling is not None: mode = f"explicit ceiling {ceiling}Mi (HOMELAB_MEM_BUDGET_MI)" + ("; compact always/requests checks on" if profile == "compact" else "")
+elif profile == "compact": mode = "compact preset (limits <= 6144Mi, always <= 3584Mi, requests <= 3584Mi)"
+else: mode = "full-host default (totals reported, no ceiling; set HOMELAB_MEM_BUDGET_MI or HOMELAB_PROFILE=compact for one)"
+print(f"6 memory budget mode: {mode}")
 wl = {(d["kind"], d["metadata"]["name"]): d for d in docs if d["kind"] in ("Deployment", "StatefulSet", "CronJob")}
 def pod_of(d): return d["spec"]["jobTemplate"]["spec"]["template"] if d["kind"] == "CronJob" else d["spec"]["template"]
 # 10 core vs ondemand classes (design decision 1), by name

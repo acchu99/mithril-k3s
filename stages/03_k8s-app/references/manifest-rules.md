@@ -28,17 +28,16 @@ Label `homelab/tier` on both the workload and its pod template, one of:
 
 ## Memory budget (check 6) - the numbers
 
-Sums container `requests.memory` and `limits.memory` per tier. `replicas: 0` workloads count as one replica. initContainers are not counted. Memory values must be integer `Mi` or `Gi` (`512Mi`, `1Gi`): other forms (`0.5Gi`, `512M`) make the check script crash.
+Sums container `requests.memory` and `limits.memory` per tier. `replicas: 0` workloads count as one replica. initContainers are not counted. Memory values must be integer `Mi` or `Gi` (`512Mi`, `1Gi`): other forms (`0.5Gi`, `512M`) make the check script crash. The ceiling depends on the owner's hardware, chosen when running the script (it prints `6 memory budget mode: ...`):
 
-| Rule | Cap |
-|---|---|
-| always-tier requests | <= 1024 Mi |
-| always-tier limits | <= 3584 Mi (paused `MemoryHigh`) |
-| always + pause + ondemand requests | <= 3584 Mi (k3s allocatable is about 4 Gi) |
-| always + pause + ondemand limits | <= **6144 Mi** (active `MemoryMax` 6G) |
-| `manual` tier | not counted; never touched by `lab` |
+| Mode | Command | Caps enforced |
+|---|---|---|
+| default (`full-host`) | `tests/static/check-manifests.sh` | none; totals are printed. Every container's memory request must be <= its limit |
+| compact (shared 16 GiB desktop) | `HOMELAB_PROFILE=compact tests/static/check-manifests.sh` | always-tier requests <= 1024 Mi; always-tier limits <= 3584 Mi (paused `MemoryHigh`); always + pause + ondemand requests <= 3584 Mi (k3s allocatable about 4 Gi); always + pause + ondemand limits <= **6144 Mi** (active `MemoryMax` 6G) |
+| explicit | `HOMELAB_MEM_BUDGET_MI=<MiB> tests/static/check-manifests.sh` | always + pause + ondemand limits <= the number you give (replaces the 6144 of compact when both are set) |
+| `manual` tier | not counted in any mode; never touched by `lab` | |
 
-The check prints the live totals: `PASS checks 2-16 (req/lim always X/Y Mi, all non-manual up X/Y Mi ...)`. Remaining headroom is cap minus those numbers. Every container needs `requests` and `limits` for both `memory` and `cpu` (check 3).
+The check prints the live totals: `PASS checks 2-16 (req/lim always X/Y Mi, all non-manual up X/Y Mi ...)`. Remaining headroom is the owner's ceiling minus those numbers. Every container needs `requests` and `limits` for both `memory` and `cpu` (check 3).
 
 ## Pod hardening (checks 3, 13, 14)
 

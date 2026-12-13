@@ -124,7 +124,7 @@ filtering:
   blocking_mode: default
   parental_block_host: family-block.dns.adguard.com
   safebrowsing_block_host: standard-block.dns.adguard.com
-  # placeholders: the laptop's tailnet IP. Add one line per name; keep them under home.arpa.
+  # placeholders: this machine's tailnet IP. Add one line per name; keep them under home.arpa.
   rewrites:
     - domain: homelab.home.arpa
       answer: @TS_IP@
