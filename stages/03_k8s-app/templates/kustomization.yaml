@@ -1,0 +1,7 @@
+# Copy to k8s/apps/<app>/kustomization.yaml, then add `- apps/<app>` to resources: in k8s/kustomization.yaml.
+# Config files go in with a configMapGenerator, as in k8s/apps/ntfy/kustomization.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deployment.yaml
+  - service.yaml

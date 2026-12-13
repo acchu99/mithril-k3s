@@ -2,12 +2,12 @@
 # homelab-backup - nightly encrypted backup of lab state. Runs as root from homelab-backup.service (timer 03:30
 # America/New_York, after the 03:00 pg-dump CronJob). Installed to /usr/local/libexec/homelab/homelab-backup.
 #  1. flock $LOCK (one backup/verify at a time; `lab off` waits up to 30s for it)
-#  2. pre-flight: abort + ntfy if the NVMe has < MIN_FREE_GB (20) GiB free
+#  2. pre-flight: abort + ntfy if the /srv disk has < MIN_FREE_GB (20) GiB free
 #  3. read-only btrfs snapshot of @srv (/srv) via `lab-root snapshot-srv` (fixed path /srv/.lab-snapshots/restic; a
 #     stale one from a crashed run is deleted first) and the EXIT trap always runs `lab-root snapshot-srv-cleanup`
 #     (old blocks are never pinned). No live SQLite/WAL is ever read.
 #  4. restic backup from the snapshot (+ ~/.config/homelab, small and not on @srv) to the local repo
-#     /srv/lab/backups/restic-local; forget --keep-daily 3 --prune (hard 3-day cap on the same NVMe)
+#     /srv/lab/backups/restic-local; forget --keep-daily 3 --prune (hard 3-day cap on the same disk)
 #  5. Gatus heartbeat backups_restic (alerts after 48h without a successful run)
 #  6. off-site: if rclone remote "gdrive" exists, restic copy to rclone:gdrive:homelab-restic and forget
 #     7 daily / 4 weekly / 3 monthly; otherwise log a no-op (exit 0)

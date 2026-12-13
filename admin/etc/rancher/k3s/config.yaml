@@ -15,5 +15,6 @@ disable:
 disable-network-policy: true
 kubelet-arg:
   - "cgroup-root=/homelab"
-  - "system-reserved=memory=11Gi"
+  # the value below is a placeholder that admin-setup.sh renders from the chosen profile (K3S_SYSTEM_RESERVED_* in versions.env)
+  - "system-reserved=@SYSTEM_RESERVED@"
   - "max-pods=30"

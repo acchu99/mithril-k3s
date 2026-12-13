@@ -8,27 +8,34 @@ umask 022
 CONF=/etc/homelab/limits.conf
 OLLAMA_ENV=/etc/homelab/ollama.env
 MEMINFO=/proc/meminfo
+CPU_ONLINE=/sys/devices/system/cpu/online
 # @srv is mounted at /srv. The backup snapshot has ONE fixed path, so restic sees the same source paths every
 # night (parent-snapshot detection) and cleanup can never be pointed anywhere else. SNAP_DIR is root 0700
 # (admin-setup step 15). Same values as SRV_MOUNT/SNAP_DIR in admin/versions.env (tests/static checks).
 SRV=/srv
 SNAP_DIR=/srv/.lab-snapshots
 # Test overrides are honoured ONLY for non-root runs (never when running as root via sudo).
+FAKE_BLOCKDEVS=
 if [ "${EUID:-$(id -u)}" -ne 0 ] && [ -n "${LAB_ROOT_TEST:-}" ]; then
   CONF=${LAB_ROOT_CONF:-$CONF}
   OLLAMA_ENV=${LAB_ROOT_OLLAMA_ENV:-$OLLAMA_ENV}
   MEMINFO=${LAB_ROOT_MEMINFO:-$MEMINFO}
+  CPU_ONLINE=${LAB_ROOT_CPU_ONLINE:-$CPU_ONLINE}
+  FAKE_BLOCKDEVS=${LAB_ROOT_BLOCKDEVS:-}
   SRV=${LAB_ROOT_SRV:-$SRV}
   SNAP_DIR=${LAB_ROOT_SNAP_DIR:-$SNAP_DIR}
 fi
 SNAP=$SNAP_DIR/restic
-# Dynamic homelab.slice memory profiles (`lab pause` -> paused, `lab resume` -> active). Fixed values only, no
-# caller input. paused = the gaming-safe default that homelab.slice/limits.conf also apply at boot.
-# Same values as SLICE_ACTIVE_* in admin/versions.env (tests/static checks).
-SLICE_PAUSED="MemoryHigh=3584M MemoryMax=4G MemorySwapMax=1G"
-SLICE_ACTIVE="MemoryHigh=5G MemoryMax=6G MemorySwapMax=1G"
+# Keys of /etc/homelab/limits.conf (installed from admin/etc/homelab/profiles/, see admin-setup.sh --profile).
+# SLICE_KEYS are applied to homelab.slice as they are. An empty value, `unset` or `infinity` means "no cap".
+# Dynamic homelab.slice memory profiles (`lab pause` -> paused, `lab resume` -> active), both read from limits.conf:
+#   paused = MemoryHigh / MemoryMax / MemorySwapMax            (also what a reboot comes back to)
+#   active = ActiveMemoryHigh / ActiveMemoryMax / MemorySwapMax
+# `slice` takes only the fixed word paused|active; the values come from the validated conf, never from the caller.
 SLICE_KEYS="AllowedCPUs CPUQuota MemoryHigh MemoryMax MemorySwapMax IOReadBandwidthMax IOWriteBandwidthMax"
-ALL_KEYS="$SLICE_KEYS OLLAMA_MAX_LOADED_MODELS OLLAMA_KEEP_ALIVE PauseAboveC ResumeBelowC"
+ALL_KEYS="$SLICE_KEYS ActiveMemoryHigh ActiveMemoryMax HostReserveMiB OLLAMA_MAX_LOADED_MODELS OLLAMA_KEEP_ALIVE PauseAboveC ResumeBelowC"
+# RAM that MemoryMax may never take from the host (HostReserveMiB in limits.conf overrides, minimum 512)
+DEFAULT_HOST_RESERVE_MIB=1024
 
 die() { echo "lab-root: $*" >&2; exit 1; }
 
@@ -37,6 +44,15 @@ if [ "${EUID:-$(id -u)}" -ne 0 ] && [ -z "${LAB_ROOT_TEST:-}" ]; then
 fi
 
 in_list() { local k=$1 w; for w in $2; do [ "$w" = "$k" ] && return 0; done; return 1; }
+
+# The parsed conf lives in variables CUR_<key> (no associative arrays, so it runs on any bash >= 3.2). Keys are
+# checked against ALL_KEYS before they get here, so the variable names are always fixed ones.
+cur_get() { local n="CUR_$1"; printf '%s' "${!n:-}"; }
+cur_set() { printf -v "CUR_$1" '%s' "$2"; }
+cur_clear() { local k; for k in $ALL_KEYS; do unset "CUR_$k"; done; }
+
+# no cap: empty, `unset` or `infinity`
+is_uncapped() { case $1 in ''|unset|infinity) return 0 ;; *) return 1 ;; esac; }
 
 # tmp is global on purpose: the EXIT trap runs after the function has returned (set -u)
 tmp=
@@ -50,69 +66,114 @@ to_mib() {
   esac
 }
 
-# count CPUs in a validated list like 2-3,6-7
-cpu_count() {
-  local n=0 item a b
-  IFS=',' read -ra items <<<"$1"
-  for item in "${items[@]}"; do
-    if [[ $item == *-* ]]; then a=${item%-*}; b=${item#*-}; n=$(( n + b - a + 1 )); else n=$(( n + 1 )); fi
-  done
-  echo "$n"
+# MemTotal in MiB (0 when unreadable)
+mem_total_mib() {
+  local kb
+  kb=$(awk '/^MemTotal:/{print $2}' "$MEMINFO" 2>/dev/null) || kb=
+  echo $(( ${kb:-0} / 1024 ))
 }
 
-# cpu_in_online LIST -> every cpu in LIST is online
+# is_blockdev PATH: a real block device (symlinks such as /dev/mapper/x are followed); tests may list fake ones
+is_blockdev() {
+  local d
+  [ -b "$1" ] && return 0
+  for d in $FAKE_BLOCKDEVS; do [ "$d" = "$1" ] && return 0; done
+  return 1
+}
+
+# cpu_expand LIST -> " 0 1 2 ": distinct ids, space-padded so [[ $out == *" 3 "* ]] is a membership test.
+# LIST is syntactically valid (ids of at most 5 digits) and bounded by the caller.
+cpu_expand() {
+  local out=" " item a b i
+  IFS=',' read -ra items <<<"$1"
+  for item in "${items[@]}"; do
+    if [[ $item == *-* ]]; then a=${item%-*}; b=${item#*-}; else a=$item; b=$item; fi
+    for ((i=a; i<=b; i++)); do [[ $out == *" $i "* ]] || out="$out$i "; done
+  done
+  echo "$out"
+}
+
+# highest id in a cpu list ("0-31", "0-3,5-7")
+cpu_max() {
+  local m=0 item b
+  IFS=',' read -ra items <<<"$1"
+  for item in "${items[@]}"; do b=${item#*-}; [ "$b" -le "$m" ] || m=$b; done
+  echo "$m"
+}
+
+# the online CPUs of THIS machine as the kernel prints them; falls back to the CPU count if unreadable
+online_raw() {
+  local on
+  on=$(cat "$CPU_ONLINE" 2>/dev/null) || on=
+  [[ $on =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]] || on="0-$(( $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1) - 1 ))"
+  echo "$on"
+}
+
+# cpus_online LIST: every id of LIST (a valid list with ordered ranges) is online. Ranges are bounded by the
+# highest online id before they are expanded, so a huge range costs nothing.
 cpus_online() {
-  local online item a b i
-  online=$(cat /sys/devices/system/cpu/online 2>/dev/null || echo "0-7")
-  declare -A on=()
-  IFS=',' read -ra items <<<"$online"
-  for item in "${items[@]}"; do
-    if [[ $item == *-* ]]; then a=${item%-*}; b=${item#*-}; else a=$item; b=$item; fi
-    for ((i=a; i<=b; i++)); do on[$i]=1; done
-  done
+  local on max item b i
+  on=$(online_raw); max=$(cpu_max "$on"); on=$(cpu_expand "$on")
   IFS=',' read -ra items <<<"$1"
-  for item in "${items[@]}"; do
-    if [[ $item == *-* ]]; then a=${item%-*}; b=${item#*-}; else a=$item; b=$item; fi
-    for ((i=a; i<=b; i++)); do [ -n "${on[$i]:-}" ] || return 1; done
-  done
+  for item in "${items[@]}"; do b=${item#*-}; [ "$b" -le "$max" ] || return 1; done
+  for i in $(cpu_expand "$1"); do [[ $on == *" $i "* ]] || return 1; done
+  return 0
 }
 
-# validate KEY VALUE ; uses global associative array CUR for cross-key rules
-declare -A CUR=()
+# validate KEY VALUE ; cross-key rules read CUR_* (parse_conf validates in dependency order)
 validate_one() {
-  local k=$1 v=$2 a b
+  local k=$1 v=$2 a b item items n q m total reserve hi dev re
   in_list "$k" "$ALL_KEYS" || { echo "unknown key: $k"; return 1; }
   case $k in
     AllowedCPUs)
-      [[ $v =~ ^([0-7](-[0-7])?)(,[0-7](-[0-7])?)*$ ]] || { echo "AllowedCPUs: bad list '$v'"; return 1; }
-      local item
+      is_uncapped "$v" && return 0
+      re='^(0|[1-9][0-9]{0,4})(-(0|[1-9][0-9]{0,4}))?(,(0|[1-9][0-9]{0,4})(-(0|[1-9][0-9]{0,4}))?)*$'
+      [[ $v =~ $re ]] || { echo "AllowedCPUs: bad list '$v'"; return 1; }
       IFS=',' read -ra items <<<"$v"
       for item in "${items[@]}"; do
         if [[ $item == *-* ]]; then a=${item%-*}; b=${item#*-}; [ "$a" -le "$b" ] || { echo "AllowedCPUs: bad range '$item'"; return 1; }; fi
       done
-      cpus_online "$v" || { echo "AllowedCPUs: CPU not online"; return 1; } ;;
+      cpus_online "$v" || { echo "AllowedCPUs: CPU not online (online: $(online_raw))"; return 1; } ;;
     CPUQuota)
-      [[ $v =~ ^[0-9]{2,3}%$ ]] || { echo "CPUQuota: want NN% or NNN%"; return 1; }
-      local q=${v%\%} n
-      n=$(cpu_count "${CUR[AllowedCPUs]:-0-7}")
-      [ "$q" -ge 10 ] && [ "$q" -le $(( 100 * n )) ] || { echo "CPUQuota: must be 10%..$(( 100 * n ))%"; return 1; } ;;
-    MemoryHigh|MemoryMax|MemorySwapMax)
-      [[ $v =~ ^[0-9]+[MG]$ ]] || { echo "$k: want <n>M or <n>G"; return 1; }
-      local m total
+      is_uncapped "$v" && return 0
+      [[ $v =~ ^[1-9][0-9]{1,5}%$ ]] || { echo "CPUQuota: want NN% (e.g. 200%)"; return 1; }
+      q=${v%\%}
+      if is_uncapped "$(cur_get AllowedCPUs)"; then
+        # shellcheck disable=SC2046  # word splitting of the id list is the point
+        set -- $(cpu_expand "$(online_raw)")
+      else
+        # shellcheck disable=SC2046
+        set -- $(cpu_expand "$(cur_get AllowedCPUs)")
+      fi
+      n=$#
+      [ "$q" -ge 10 ] && [ "$q" -le $(( 100 * n )) ] || { echo "CPUQuota: must be 10%..$(( 100 * n ))% (100% x allowed CPUs)"; return 1; } ;;
+    HostReserveMiB)
+      [[ $v =~ ^[1-9][0-9]{2,6}$ ]] && [ "$v" -ge 512 ] || { echo "HostReserveMiB: integer >= 512"; return 1; } ;;
+    MemoryHigh|MemoryMax|MemorySwapMax|ActiveMemoryHigh|ActiveMemoryMax)
+      is_uncapped "$v" && return 0
+      [[ $v =~ ^[1-9][0-9]{0,6}[MG]$ ]] || { echo "$k: want <n>M, <n>G or infinity"; return 1; }
       m=$(to_mib "$v")
-      total=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo) / 1024 ))
+      total=$(mem_total_mib)
+      [ "$total" -gt 0 ] || { echo "$k: cannot read MemTotal"; return 1; }
       case $k in
-        MemoryHigh) [ "$m" -ge 1024 ] || { echo "MemoryHigh must be >= 1G"; return 1; } ;;
-        MemoryMax)
-          [ "$m" -le $(( total - 4096 )) ] || { echo "MemoryMax must be <= MemTotal-4GiB ($(( total - 4096 ))M)"; return 1; }
-          if [ -n "${CUR[MemoryHigh]:-}" ]; then
-            [ "$m" -ge "$(to_mib "${CUR[MemoryHigh]}")" ] || { echo "MemoryMax must be >= MemoryHigh"; return 1; }
+        MemoryHigh|ActiveMemoryHigh) [ "$m" -ge 1024 ] || { echo "$k must be >= 1G"; return 1; } ;;
+        MemoryMax|ActiveMemoryMax)
+          [ "$m" -ge 1024 ] || { echo "$k must be >= 1G"; return 1; }
+          reserve=$(cur_get HostReserveMiB); reserve=${reserve:-$DEFAULT_HOST_RESERVE_MIB}
+          [ "$m" -le $(( total - reserve )) ] || { echo "$k must be <= MemTotal - HostReserveMiB ($(( total - reserve ))M)"; return 1; }
+          hi=MemoryHigh; [ "$k" = ActiveMemoryMax ] && hi=ActiveMemoryHigh
+          if ! is_uncapped "$(cur_get "$hi")"; then
+            [ "$m" -ge "$(to_mib "$(cur_get "$hi")")" ] || { echo "$k must be >= $hi"; return 1; }
           fi ;;
-        MemorySwapMax) [ "$m" -le 4096 ] || { echo "MemorySwapMax must be <= 4G"; return 1; } ;;
+        MemorySwapMax) [ "$m" -le "$total" ] || { echo "$k must be <= MemTotal (${total}M)"; return 1; } ;;
       esac ;;
     IOReadBandwidthMax|IOWriteBandwidthMax)
-      [[ $v =~ ^/dev/(nvme[0-9]+n[0-9]+|sd[a-z])\ [0-9]+M$ ]] || { echo "$k: want '/dev/<disk> <n>M'"; return 1; }
-      [ -b "${v%% *}" ] || { echo "$k: device ${v%% *} not found"; return 1; } ;;
+      is_uncapped "$v" && return 0
+      re='^(/dev/[A-Za-z0-9._+-]+(/[A-Za-z0-9._+-]+)*) [1-9][0-9]{0,8}[KMG]$'
+      [[ $v =~ $re ]] || { echo "$k: want '/dev/<block device> <n>[KMG]' or infinity"; return 1; }
+      dev=${BASH_REMATCH[1]}
+      case $dev in *..*|*/./*|*/.) echo "$k: bad device path"; return 1 ;; esac
+      is_blockdev "$dev" || { echo "$k: $dev is not a block device"; return 1; } ;;
     OLLAMA_MAX_LOADED_MODELS) [[ $v =~ ^[12]$ ]] || { echo "$k: 1 or 2"; return 1; } ;;
     OLLAMA_KEEP_ALIVE) [[ $v =~ ^(-1|0|[0-9]+[smh])$ ]] || { echo "$k: -1, 0 or <n>[smh]"; return 1; } ;;
     PauseAboveC|ResumeBelowC)
@@ -121,27 +182,32 @@ validate_one() {
   return 0
 }
 
-# parse_conf FILE -> fills CUR, validates all lines. Prints errors.
+# parse_conf FILE -> fills CUR_*, validates all lines. Prints errors.
 parse_conf() {
   local f=$1 line k v rc=0
-  CUR=()
+  cur_clear
   [ -r "$f" ] || { echo "cannot read $f"; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     case $line in ''|'#'*) continue ;; esac
     [[ $line =~ ^([A-Za-z_]+)=(.*)$ ]] || { echo "bad line: $line"; rc=1; continue; }
     k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
     in_list "$k" "$ALL_KEYS" || { echo "unknown key: $k"; rc=1; continue; }
-    CUR[$k]=$v
+    cur_set "$k" "$v"
   done <"$f"
-  # validate: AllowedCPUs/MemoryHigh first so cross-key rules see them
-  local order="AllowedCPUs MemoryHigh CPUQuota MemoryMax MemorySwapMax IOReadBandwidthMax IOWriteBandwidthMax OLLAMA_MAX_LOADED_MODELS OLLAMA_KEEP_ALIVE PauseAboveC ResumeBelowC" msg
+  # validate in dependency order: AllowedCPUs before CPUQuota, HostReserveMiB and MemoryHigh before MemoryMax.
+  # Slice, Active* and HostReserveMiB keys are optional (absent = no cap / default); the rest must be present.
+  local order="AllowedCPUs MemoryHigh ActiveMemoryHigh CPUQuota HostReserveMiB MemoryMax ActiveMemoryMax MemorySwapMax IOReadBandwidthMax IOWriteBandwidthMax OLLAMA_MAX_LOADED_MODELS OLLAMA_KEEP_ALIVE PauseAboveC ResumeBelowC" msg
   for k in $order; do
-    [ -n "${CUR[$k]:-}" ] || { echo "missing key: $k"; rc=1; continue; }
-    msg=$(validate_one "$k" "${CUR[$k]}") || { echo "$msg"; rc=1; }
+    case $k in
+      OLLAMA_MAX_LOADED_MODELS|OLLAMA_KEEP_ALIVE|PauseAboveC|ResumeBelowC)
+        [ -n "$(cur_get "$k")" ] || { echo "missing key: $k"; rc=1; continue; } ;;
+      *) [ -n "$(cur_get "$k")" ] || continue ;;
+    esac
+    msg=$(validate_one "$k" "$(cur_get "$k")") || { echo "$msg"; rc=1; }
   done
-  if [ -n "${CUR[PauseAboveC]:-}" ] && [ -n "${CUR[ResumeBelowC]:-}" ]; then
-    [ "${CUR[PauseAboveC]}" -le 95 ] || { echo "PauseAboveC must be <= 95"; rc=1; }
-    [ "${CUR[PauseAboveC]}" -ge $(( CUR[ResumeBelowC] + 5 )) ] || { echo "PauseAboveC must be >= ResumeBelowC+5"; rc=1; }
+  if [ -n "$(cur_get PauseAboveC)" ] && [ -n "$(cur_get ResumeBelowC)" ]; then
+    [ "$(cur_get PauseAboveC)" -le 95 ] || { echo "PauseAboveC must be <= 95"; rc=1; }
+    [ "$(cur_get PauseAboveC)" -ge $(( $(cur_get ResumeBelowC) + 5 )) ] || { echo "PauseAboveC must be >= ResumeBelowC+5"; rc=1; }
   fi
   return $rc
 }
@@ -153,6 +219,11 @@ read_kv() {
   [[ $line =~ ^([A-Za-z_]+)=([^[:cntrl:]]*)$ ]] || die "stdin must be one KEY=VALUE line"
   KV_K=${BASH_REMATCH[1]}; KV_V=${BASH_REMATCH[2]}
   in_list "$KV_K" "$ALL_KEYS" || die "unknown key: $KV_K"
+  # one spelling for "no cap" in the file; the non-cap keys need a real value
+  case $KV_K in
+    OLLAMA_MAX_LOADED_MODELS|OLLAMA_KEEP_ALIVE|PauseAboveC|ResumeBelowC|HostReserveMiB) [ -n "$KV_V" ] || die "$KV_K needs a value" ;;
+    *) if is_uncapped "$KV_V"; then KV_V=infinity; fi ;;
+  esac
 }
 
 merged_conf() { # $1 out file
@@ -163,8 +234,11 @@ merged_conf() { # $1 out file
     END{if(!done) print k"="v}' "$CONF" >"$1"
 }
 
-apply_slice_key() { # runtime
-  systemctl set-property --runtime homelab.slice "$1=$2"
+# apply_slice_key KEY VALUE (runtime). "No cap" is `infinity` for memory and an empty assignment (reset) for the rest.
+apply_slice_key() {
+  local v=$2
+  if is_uncapped "$v"; then case $1 in Memory*) v=infinity ;; *) v= ;; esac; fi
+  systemctl set-property --runtime homelab.slice "$1=$v"
 }
 
 gen_ollama_env() {
@@ -172,21 +246,21 @@ gen_ollama_env() {
   tmp=$(mktemp "$OLLAMA_ENV.XXXXXX") || return 1
   {
     echo "# generated by lab-root, edit /etc/homelab/limits.conf"
-    echo "OLLAMA_MAX_LOADED_MODELS=${CUR[OLLAMA_MAX_LOADED_MODELS]}"
-    echo "OLLAMA_KEEP_ALIVE=${CUR[OLLAMA_KEEP_ALIVE]}"
+    echo "OLLAMA_MAX_LOADED_MODELS=$(cur_get OLLAMA_MAX_LOADED_MODELS)"
+    echo "OLLAMA_KEEP_ALIVE=$(cur_get OLLAMA_KEEP_ALIVE)"
   } >"$tmp" || { rm -f "$tmp"; return 1; }
   chmod 0644 "$tmp" && mv "$tmp" "$OLLAMA_ENV" || { rm -f "$tmp"; return 1; }
 }
 
 cmd_limits_apply() {
   local k msgs
-  # NOT out=$(parse_conf ...): the command substitution is a subshell and CUR (filled by parse_conf) would be lost
+  # NOT out=$(parse_conf ...): the command substitution is a subshell and CUR_* (filled by parse_conf) would be lost
   msgs=$(mktemp) || return 1
   parse_conf "$CONF" >"$msgs" || { cat "$msgs" >&2; rm -f "$msgs"; die "invalid $CONF"; }
   rm -f "$msgs"
   for k in $SLICE_KEYS; do
     # explicit checks: callers run this inside `if !`, where `set -e` is off
-    apply_slice_key "$k" "${CUR[$k]}" || { echo "lab-root: set-property $k failed" >&2; return 1; }
+    apply_slice_key "$k" "$(cur_get "$k")" || { echo "lab-root: set-property $k failed" >&2; return 1; }
   done
   gen_ollama_env || { echo "lab-root: cannot write $OLLAMA_ENV" >&2; return 1; }
   echo "limits applied"
@@ -235,22 +309,27 @@ cmd_validate() {
   if out=$(parse_conf "$CONF"); then echo "limits.conf valid"; else echo "$out"; exit 1; fi
 }
 
-# slice paused|active: runtime-only memory profile for homelab.slice (a reboot falls back to paused)
+# slice paused|active: runtime-only memory profile for homelab.slice (a reboot falls back to paused). Both profiles
+# come from the validated limits.conf, so the same rules apply (MemoryMax <= MemTotal - HostReserveMiB, ...).
 cmd_slice() {
-  local props total
+  local props msgs hk mk
   case $1 in
-    paused) props=$SLICE_PAUSED ;;
-    active)
-      props=$SLICE_ACTIVE
-      # the same rule as limits.conf: MemoryMax <= MemTotal - 4 GiB, so the desktop keeps its share
-      total=$(( $(awk '/^MemTotal:/{print $2}' "$MEMINFO") / 1024 ))
-      [ $(( 6 * 1024 )) -le $(( total - 4096 )) ] || die "active profile needs MemTotal >= 10G (have ${total}M)" ;;
+    paused) hk=MemoryHigh; mk=MemoryMax ;;
+    active) hk=ActiveMemoryHigh; mk=ActiveMemoryMax ;;
     *) die "slice: profile must be paused or active" ;;
   esac
-  # shellcheck disable=SC2086  # fixed, space-free KEY=VALUE words
+  # not in a command substitution: CUR_* (filled by parse_conf) must survive
+  msgs=$(mktemp) || die "mktemp failed"
+  parse_conf "$CONF" >"$msgs" || { cat "$msgs" >&2; rm -f "$msgs"; die "invalid $CONF"; }
+  rm -f "$msgs"
+  props="MemoryHigh=$(slice_value "$(cur_get "$hk")") MemoryMax=$(slice_value "$(cur_get "$mk")") MemorySwapMax=$(slice_value "$(cur_get MemorySwapMax)")"
+  # shellcheck disable=SC2086  # validated, space-free KEY=VALUE words
   systemctl set-property --runtime homelab.slice $props
   echo "homelab.slice $1: $props"
 }
+
+# memory value as systemd wants it: uncapped -> infinity
+slice_value() { if is_uncapped "$1"; then echo infinity; else echo "$1"; fi; }
 
 # the snapshot path is ours only if it is a read-only btrfs subvolume (never rm -rf a plain directory)
 snap_is_ours() {

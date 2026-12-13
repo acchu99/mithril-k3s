@@ -1,0 +1,20 @@
+# Copy to k8s/apps/<app>/service.yaml and replace every __PLACEHOLDER__.
+apiVersion: v1
+kind: Service
+metadata:
+  name: __APP__
+  namespace: lab                   # same namespace as the workload
+  labels:
+    app.kubernetes.io/name: __APP__
+spec:
+  type: ClusterIP
+  # Dynamic ClusterIP by default. Only if something needs a stable address (Gatus probe by IP, tailscale serve),
+  # pin the next free one, add it to the `want` table in tests/static/check-manifests.sh, and keep it unique:
+  # clusterIP: 10.43.0.64
+  selector:
+    app.kubernetes.io/name: __APP__
+  ports:
+    - name: http
+      port: __PORT__
+      targetPort: http
+      protocol: TCP

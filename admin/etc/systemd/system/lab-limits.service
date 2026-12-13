@@ -2,7 +2,7 @@
 Description=homelab: apply /etc/homelab/limits.conf to homelab.slice
 DefaultDependencies=no
 After=local-fs.target
-Before=k3s.service ollama.service
+Before=k3s.service ollama.service adguardhome.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes

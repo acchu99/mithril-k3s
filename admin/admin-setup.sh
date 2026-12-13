@@ -1,24 +1,32 @@
 #!/usr/bin/env bash
 # admin-setup.sh - the ONE root script for homelab (Phase 1 steps 1-13, Phases 2-4 platform steps 14-18, M4 backup
 # timers step 19, M5 AdGuard Home step 20). Idempotent; re-run after `lab bootstrap` to give AdGuard its user.
-# Usage: sudo ./admin-setup.sh [--dry-run] [--yes] [--reset-k3s] [--edge-auth|--no-edge-auth]
+# Usage: sudo ./admin-setup.sh [--dry-run] [--yes] [--reset-k3s] [--edge-auth|--no-edge-auth] [--profile full-host|compact]
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=versions.env
 . "$HERE/versions.env"
 
-DRY=0; YES=0; RESET=0; EDGE=
-for a in "$@"; do
+DRY=0; YES=0; RESET=0; EDGE=; PROFILE=${HOMELAB_PROFILE:-}
+while [ $# -gt 0 ]; do
+  a=$1; shift
   case $a in
     --dry-run) DRY=1 ;;
     --yes) YES=1 ;;
     --reset-k3s) RESET=1 ;;
     --edge-auth) EDGE=1 ;;
     --no-edge-auth) EDGE=0 ;;
+    --profile) [ $# -gt 0 ] || { echo "--profile needs a name: full-host or compact" >&2; exit 2; }; PROFILE=$1; shift ;;
+    --profile=*) PROFILE=${a#--profile=} ;;
     -h|--help)
-      echo "usage: sudo ./admin-setup.sh [--dry-run] [--yes] [--reset-k3s] [--edge-auth|--no-edge-auth]"
-      echo "  --reset-k3s     stop k3s and MOVE /srv/lab/k3s/{server,agent} to /srv/lab/k3s-old-<timestamp>/ (nothing deleted),"
+      echo "usage: sudo ./admin-setup.sh [--dry-run] [--yes] [--reset-k3s] [--edge-auth|--no-edge-auth] [--profile full-host|compact]"
+      echo "  --profile NAME  hardware profile (also HOMELAB_PROFILE=NAME): installs admin/etc/homelab/profiles/NAME.conf as"
+      echo "                  /etc/homelab/limits.conf (only if absent) and renders the k3s system-reserved value for it."
+      echo "                  full-host (default): homelab.slice is uncapped, the lab may use the whole machine."
+      echo "                  compact: a shared 16 GiB desktop (3584M/4G paused, 5G/6G active, 200% CPU, system-reserved 11Gi)."
+      echo "                  The choice is remembered in /var/lib/homelab/setup-state; a run without it keeps it."
+      echo "  --reset-k3s    stop k3s and MOVE /srv/lab/k3s/{server,agent} to /srv/lab/k3s-old-<timestamp>/ (nothing deleted),"
       echo "                  then start a fresh cluster. Done automatically only while k3s has never worked on this machine."
       echo "  --edge-auth     point tailscale serve :443/:8447 at the Caddy edge proxy (EDGE_SERVE_MAP). Only after the M3 spike passed."
       echo "  --no-edge-auth  point :443/:8447 straight at Glance/Headlamp again (the default; also the M3 rollback)."
@@ -27,6 +35,9 @@ for a in "$@"; do
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
+# hardware profile: --profile > HOMELAB_PROFILE > the one recorded by an earlier run > full-host (resolved below, once STATE is known)
+PROFILE_ARG=$PROFILE
+case $PROFILE_ARG in ''|full-host|compact) ;; *) echo "unknown profile '$PROFILE_ARG' (want full-host or compact)" >&2; exit 2 ;; esac
 
 TS=$(date +%Y%m%d-%H%M%S)
 STATE_DIR=/var/lib/homelab
@@ -37,6 +48,11 @@ HOME_U=${HOME_U:-/home/$LAB_USER}
 TOTAL=21
 N=0
 FAILS=0
+if [ -z "$PROFILE_ARG" ]; then
+  PROFILE=$(sed -n 's/^profile://p' "$STATE" 2>/dev/null | tail -1); PROFILE=${PROFILE:-full-host}
+  case $PROFILE in full-host|compact) ;; *) PROFILE=full-host ;; esac
+else PROFILE=$PROFILE_ARG; fi
+case $PROFILE in compact) SYSTEM_RESERVED=$K3S_SYSTEM_RESERVED_COMPACT ;; *) SYSTEM_RESERVED=$K3S_SYSTEM_RESERVED_FULL_HOST ;; esac
 declare -a CHECKS=()
 ANY_CHANGED=0   # set by install_file; used to decide whether k3s/ollama need a restart
 
@@ -71,7 +87,7 @@ hash_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
 PROTECT="/etc/sysctl.d/99-hardening.conf /etc/ufw/before.rules"
 
-echo "homelab admin-setup  $TS  (dry-run=$DRY)"
+echo "homelab admin-setup  $TS  (dry-run=$DRY, profile=$PROFILE)"
 [ "$DRY" -eq 0 ] && echo "log: $LOG"
 
 # ---------------------------------------------------------------- 1 preflight
@@ -161,10 +177,13 @@ else k3s_db_dir; fi
 
 # ---------------------------------------------------------------- 4 limits + helper
 step 4 "limits.conf and lab-root helper"
-if [ "$DRY" -eq 1 ]; then say "would:    install /etc/homelab/limits.conf if absent, lab-root, validate"
+say "profile: $PROFILE (k3s system-reserved $SYSTEM_RESERVED)"
+if [ "$DRY" -eq 1 ]; then say "would:    install admin/etc/homelab/profiles/$PROFILE.conf as /etc/homelab/limits.conf if absent, lab-root, validate"
 else
   install -d -m 0755 /etc/homelab
-  if [ -f /etc/homelab/limits.conf ]; then skip "limits.conf exists (kept)"; else install -m 0644 "$HERE/etc/homelab/limits.conf.default" /etc/homelab/limits.conf && changed "limits.conf"; fi
+  [ "$(sed -n 's/^profile://p' "$STATE" 2>/dev/null | tail -1)" = "$PROFILE" ] || state_add "profile:$PROFILE"
+  if [ -f /etc/homelab/limits.conf ]; then skip "limits.conf exists (kept; the profile only applies to a new file, edit it with: lab limits set KEY VALUE --persist)"
+  else install -m 0644 "$HERE/etc/homelab/profiles/$PROFILE.conf" /etc/homelab/limits.conf && changed "limits.conf ($PROFILE)"; fi
   install -d -m 0755 -o root -g root /usr/local/libexec/homelab
   install_file "$HERE/libexec/lab-root" /usr/local/libexec/homelab/lab-root 0755
   /usr/local/libexec/homelab/lab-root validate && ok "limits.conf valid" || fail "limits.conf invalid"
@@ -257,7 +276,11 @@ step 10 "k3s $K3S_VERSION"
 # nests homelab-kubepods.slice. "/homelab.slice" (old rung 3) is invalid (kubelet reads homelab.slice.slice); a
 # config.yaml that still has it differs from the repo file and is replaced here.
 ANY_CHANGED=0
-install_file "$HERE/etc/rancher/k3s/config.yaml" /etc/rancher/k3s/config.yaml 0600
+# config.yaml carries @SYSTEM_RESERVED@ (profile $PROFILE: $SYSTEM_RESERVED); render it, then install the result
+K3S_CFG_RENDERED=$(mktemp)
+sed "s/@SYSTEM_RESERVED@/$SYSTEM_RESERVED/" "$HERE/etc/rancher/k3s/config.yaml" >"$K3S_CFG_RENDERED"
+install_file "$K3S_CFG_RENDERED" /etc/rancher/k3s/config.yaml 0600
+rm -f "$K3S_CFG_RENDERED"
 K3S_CFG_CHANGED=$((ANY_CHANGED | UNITS_CHANGED))
 KC="k3s kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml --request-timeout=10s"
 K3S_OK_MARK=$K3S_DATA/.homelab-healthy
@@ -535,7 +558,7 @@ fi
 # ---------------------------------------------------------------- 15 data dirs (Phases 2-4)
 step 15 "Phases 2-4 data dirs (chattr +C while empty) and snapshot dir"
 # chattr +C (no copy-on-write) only takes effect on an EMPTY dir: files created later inherit it. On a dir that
-# already holds data it would change nothing for those files, so it is skipped with a WARN (open-webui on the laptop).
+# already holds data it would change nothing for those files, so it is skipped with a WARN (e.g. open-webui when its data dir already exists).
 nocow() { # path
   if [ "$DRY" -eq 1 ]; then say "would:    chattr +C $1 (only while empty)"; return; fi
   if lsattr -d "$1" 2>/dev/null | awk '{print $1}' | grep -q C; then ok "nocow $1"
@@ -685,18 +708,27 @@ bytes() { case $1 in *G) echo $(( ${1%G} * 1073741824 )) ;; *M) echo $(( ${1%M} 
 dbytes() { case $1 in *[Kk]) echo $(( ${1%?} * 1000 )) ;; *[Mm]) echo $(( ${1%?} * 1000000 )) ;; *[Gg]) echo $(( ${1%?} * 1000000000 )) ;; *) echo "$1" ;; esac; }
 norm_cpus() { tr ' ' ',' <<<"$1"; }   # systemd prints "2-3 6-7", the conf says "2-3,6-7"
 CG=/sys/fs/cgroup/homelab.slice
-MH=$(bytes "$(conf MemoryHigh)"); MM=$(bytes "$(conf MemoryMax)"); CQ=$(conf CPUQuota); CQ=${CQ%\%}
-# memory is dynamic: limits.conf (= paused profile) at boot and after `lab pause`, the active profile after `lab resume`
-AMH=$(bytes "$SLICE_ACTIVE_MEMORY_HIGH"); AMM=$(bytes "$SLICE_ACTIVE_MEMORY_MAX")
+# an empty value, `unset` or `infinity` in limits.conf means "no cap": systemd then prints infinity (memory), nothing (cpus, io)
+unc() { case $1 in ''|unset|infinity) return 0 ;; *) return 1 ;; esac; }
+mbytes() { if unc "$1"; then echo infinity; else bytes "$1"; fi; }
+MH=$(mbytes "$(conf MemoryHigh)"); MM=$(mbytes "$(conf MemoryMax)"); CQ=$(conf CPUQuota); CQ=${CQ%\%}
+# memory is dynamic: the limits.conf paused keys at boot and after `lab pause`, the Active* keys after `lab resume`
+AMH=$(mbytes "$(conf ActiveMemoryHigh)"); AMM=$(mbytes "$(conf ActiveMemoryMax)")
 pf2() { { [ "$1" = "$3" ] || [ "$2" = "$3" ]; } && echo PASS || echo FAIL; }
 check "homelab.slice MemoryMax" "$MM|$AMM" "$(sp MemoryMax)" "$(pf2 "$MM" "$AMM" "$(sp MemoryMax)")"
 check "homelab.slice MemoryHigh" "$MH|$AMH" "$(sp MemoryHigh)" "$(pf2 "$MH" "$AMH" "$(sp MemoryHigh)")"
-check "homelab.slice MemorySwapMax" "$(bytes "$(conf MemorySwapMax)")" "$(sp MemorySwapMax)" "$(pf "$(bytes "$(conf MemorySwapMax)")" "$(sp MemorySwapMax)")"
-check "homelab.slice AllowedCPUs" "$(conf AllowedCPUs)" "$(norm_cpus "$(sp AllowedCPUs)")" "$(pf "$(conf AllowedCPUs)" "$(norm_cpus "$(sp AllowedCPUs)")")"
-check "homelab.slice cpu.max" "$((CQ * 1000)) 100000" "$(cat $CG/cpu.max 2>/dev/null)" "$(pf "$((CQ * 1000)) 100000" "$(cat $CG/cpu.max 2>/dev/null)")"
-RB=$(dbytes "$(conf IOReadBandwidthMax | awk '{print $2}')"); WB=$(dbytes "$(conf IOWriteBandwidthMax | awk '{print $2}')")
+check "homelab.slice MemorySwapMax" "$(mbytes "$(conf MemorySwapMax)")" "$(sp MemorySwapMax)" "$(pf "$(mbytes "$(conf MemorySwapMax)")" "$(sp MemorySwapMax)")"
+WCPU=$(conf AllowedCPUs); unc "$WCPU" && WCPU=all; GCPU=$(norm_cpus "$(sp AllowedCPUs)"); GCPU=${GCPU:-all}
+check "homelab.slice AllowedCPUs" "$WCPU" "$GCPU" "$(pf "$WCPU" "$GCPU")"
+if unc "$CQ"; then WCQ="max 100000"; else WCQ="$((CQ * 1000)) 100000"; fi
+check "homelab.slice cpu.max" "$WCQ" "$(cat $CG/cpu.max 2>/dev/null)" "$(pf "$WCQ" "$(cat $CG/cpu.max 2>/dev/null)")"
 IOMAX=$(cat $CG/io.max 2>/dev/null)
-check "homelab.slice io.max rbps/wbps" "rbps=$RB wbps=$WB" "$(grep -o 'rbps=[0-9a-z]* wbps=[0-9a-z]*' <<<"$IOMAX" | head -1)" "$(grep -q "rbps=$RB wbps=$WB" <<<"$IOMAX" && echo PASS || echo WARN)"
+if unc "$(conf IOReadBandwidthMax)" && unc "$(conf IOWriteBandwidthMax)"; then
+  check "homelab.slice io.max" "none" "${IOMAX:-none}" "$([ -z "$IOMAX" ] && echo PASS || echo WARN)"
+else
+  RB=$(dbytes "$(conf IOReadBandwidthMax | awk '{print $2}')"); WB=$(dbytes "$(conf IOWriteBandwidthMax | awk '{print $2}')")
+  check "homelab.slice io.max rbps/wbps" "rbps=$RB wbps=$WB" "$(grep -o 'rbps=[0-9a-z]* wbps=[0-9a-z]*' <<<"$IOMAX" | head -1)" "$(grep -q "rbps=$RB wbps=$WB" <<<"$IOMAX" && echo PASS || echo WARN)"
+fi
 check "homelab.slice hugetlb (kubelet)" "hugetlb" "$(grep -ow hugetlb $CG/cgroup.controllers 2>/dev/null)" "$(! grep -qw hugetlb /sys/fs/cgroup/cgroup.controllers || grep -qw hugetlb $CG/cgroup.controllers 2>/dev/null && echo PASS || echo FAIL)"
 check "homelab.slice no oomd kill" "unset/auto" "$(sp ManagedOOMMemoryPressure)" "$([ "$(sp ManagedOOMMemoryPressure)" != kill ] && echo PASS || echo FAIL)"
 check "ollama cgroup" "/homelab.slice/" "$(systemctl show ollama -p ControlGroup --value)" "$(systemctl show ollama -p ControlGroup --value | grep -q '^/homelab.slice/' && echo PASS || echo FAIL)"

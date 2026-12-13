@@ -1,15 +1,14 @@
 [Unit]
-Description=homelab: k3s, pods and Ollama under hard caps (/etc/homelab/limits.conf)
+Description=homelab: k3s, pods and Ollama under the caps of /etc/homelab/limits.conf
 Before=slices.target
 [Slice]
 CPUWeight=20
 IOWeight=20
-# Gaming-safe memory defaults, the same as limits.conf.default (= lab-root's `slice paused` profile). lab-limits
-# re-applies limits.conf at boot; `lab resume` raises the slice at runtime only (5G/6G), so a reboot always comes
-# back to these values. tests/static/check-admin.sh keeps the three in step.
-MemoryHigh=3584M
-MemoryMax=4G
-MemorySwapMax=1G
+# No CPU, memory or IO cap is written here on purpose: which caps apply is the owner's choice (the profile in
+# /etc/homelab/limits.conf, see admin/etc/homelab/profiles/; the default full-host profile caps nothing).
+# lab-limits.service applies limits.conf before k3s, Ollama and AdGuard Home start, and a reboot always comes back to
+# the paused values of limits.conf; `lab resume` raises the slice at runtime only (the Active* keys).
+# tests/static/check-admin.sh fails if a cap shows up in this file.
 # No ManagedOOMMemoryPressure here on purpose. systemd-oomd kills a whole child cgroup of the monitored slice
 # (all of homelab-kubepods.slice, or ollama.service) and a model load makes the slice's page cache, and so its
 # memory pressure, spike. MemoryHigh throttles instead, MemoryMax is the hard cap, and the kernel's cgroup OOM
