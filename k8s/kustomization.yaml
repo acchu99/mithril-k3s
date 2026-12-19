@@ -6,6 +6,7 @@ resources:
   - rbac/lab-pauser.yaml
   - rbac/headlamp.yaml
   - apps/glance
+  - apps/homelab-control   # fronts Glance (Service lab/glance selects it): /control* toggles apps, the rest proxies to glance-backend
   - apps/gatus
   - apps/ntfy
   - apps/beszel
@@ -84,6 +85,10 @@ images:
   - name: valkey/valkey
     newTag: 9.2.2
     digest: sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
+  # ---- homelab-control (Glance front proxy + service toggles; stdlib-only Python)
+  - name: python
+    newTag: 3.12.16-alpine
+    digest: sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
   # ---- Cloudflare Tunnel (token Secret from `lab bootstrap`)
   - name: cloudflare/cloudflared
     newTag: 2026.12.0

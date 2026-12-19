@@ -11,3 +11,15 @@ kind: ClusterRoleBinding
 metadata: {name: headlamp-admin}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
 subjects: [{kind: ServiceAccount, name: headlamp-admin, namespace: lab}]
+---
+# Long-lived token for headlamp-admin. This object carries NO data: the Kubernetes token controller fills in
+# `token` itself when the Secret is created, so nothing secret is ever in git. The Headlamp pod's init container
+# turns it into a kubeconfig (zero-prompt login; Headlamp is tailnet-only). See k8s/apps/headlamp/deployment.yaml.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: headlamp-admin-token
+  namespace: lab
+  annotations:
+    kubernetes.io/service-account.name: headlamp-admin
+type: kubernetes.io/service-account-token

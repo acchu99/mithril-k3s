@@ -41,3 +41,7 @@ pages:
               - {title: Headlamp, url: "https://homelab.tailnet.ts.net:8447/", check-url: "http://headlamp.lab.svc.cluster.local:4466/"}
               - {title: Gitea, url: "https://git.example.com/", check-url: "http://10.43.0.57:3000/api/healthz"}
               - {title: Jellyfin, url: "https://media.example.com/", check-url: "http://10.43.0.63:8096/health"}
+          - type: iframe
+            title: Service Controls
+            source: /control/
+            height: 380

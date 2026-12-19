@@ -15,6 +15,7 @@ One home per fact. Open the file named here; do not trust a copy elsewhere.
 | k3s config (CIDRs, `system-reserved` placeholder rendered per profile, `max-pods`, disabled add-ons) | `admin/etc/rancher/k3s/config.yaml` |
 | limits validation (user side) | `validate_limits` in `bin/lab.py`; root side `validate_one` in `admin/libexec/lab-root` (keep them equal) |
 | LAN isolation of pod and service CIDRs | `admin/etc/homelab/lab-fw.nft`, `lab-fw.service` |
+| Glance Service Controls host bridge (optional, toggles `ollama.service` over a Unix socket) | `k8s/apps/homelab-control/host/` (`ollama-ctl.py`, `ollama-ctl.service`, `install-ollama-ctl.sh`); socket dir `/srv/lab/ollama-ctl` made by `admin-setup.sh` step 3 |
 | Ollama host service and socket proxy | `admin/etc/systemd/system/ollama.service.d/10-homelab.conf`, `ollama-proxy.*` |
 | backups | `admin/libexec/homelab-backup`, `homelab-restore-verify`, `homelab-backup-common`; timers in `admin/etc/systemd/system/homelab-*.timer` |
 | AdGuard Home (tailnet DNS) | `admin/etc/adguardhome/AdGuardHome.yaml.template`, `adguardhome.service.d/10-homelab.conf` |
@@ -29,7 +30,7 @@ One home per fact. Open the file named here; do not trust a copy elsewhere.
 
 - `k8s/kustomization.yaml`: resource list and the `images:` block, the single home of image pins.
 - `k8s/namespaces.yaml`: namespaces `lab` and `ai` (the two `lab pause` manages). `k8s/priorityclasses.yaml`: tier convention and the two PriorityClasses. `k8s/rbac/`: `lab-pauser` (least privilege) and Headlamp.
-- `k8s/apps/<app>/`: one folder per app (`deployment.yaml` or `statefulset.yaml`, `service.yaml`, `kustomization.yaml`, config files). Apps: glance, gatus, ntfy, beszel, headlamp, open-webui, ollama (EndpointSlice to the host), postgres, gitea, authelia, caddy, vaultwarden, cloudflared, monitoring (prometheus + grafana), jellyfin, immich (staged, replicas 0).
+- `k8s/apps/<app>/`: one folder per app (`deployment.yaml` or `statefulset.yaml`, `service.yaml`, `kustomization.yaml`, config files). Apps: glance, homelab-control (Glance front proxy with per-app on/off toggles; optional host bridge `host/ollama-ctl.py`), gatus, ntfy, beszel, headlamp, open-webui, ollama (EndpointSlice to the host), postgres, gitea, authelia, caddy, vaultwarden, cloudflared, monitoring (prometheus + grafana), jellyfin, immich (staged, replicas 0).
 - Data lives in hostPaths under `/srv/lab/<app>` (btrfs `@srv` mounted at `/srv`).
 
 ## Tests (`tests/`)

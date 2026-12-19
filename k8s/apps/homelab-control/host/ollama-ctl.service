@@ -1,0 +1,21 @@
+[Unit]
+Description=homelab: ollama-ctl socket bridge for the Glance Service Controls (status/on/off for ollama.service only)
+After=local-fs.target
+RequiresMountsFor=/srv/lab
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/lib/ollama-ctl/ollama-ctl.py
+# The socket directory is bind-mounted into the homelab-control pod (uid/gid 65534, hostPath under /srv/lab).
+# admin-setup.sh creates it too; this keeps a stand-alone install working.
+ExecStartPre=/usr/bin/install -d -m 0750 -o root -g 65534 /srv/lab/ollama-ctl
+# Socket ends up root:65534 0660: the pod's group may connect, nobody else.
+Group=65534
+Restart=always
+RestartSec=3
+MemoryMax=48M
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

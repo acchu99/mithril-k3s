@@ -1,0 +1,18 @@
+# Direct route to the Glance pods, used only by homelab-control as its upstream. The public Service lab/glance
+# (k8s/apps/glance/service.yaml, 10.43.0.50) selects homelab-control, which serves /control* and proxies the rest here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: glance-backend
+  namespace: lab
+  labels:
+    app.kubernetes.io/name: glance-backend
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: glance
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

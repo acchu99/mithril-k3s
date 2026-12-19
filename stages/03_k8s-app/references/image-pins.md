@@ -6,7 +6,7 @@ Every container and initContainer image renders as `name:tag@sha256:<64 hex>`. T
 |---|---|
 | `k8s/kustomization.yaml` `images:` block | the single home: `name`, `newTag`, `digest` per image |
 | `k8s/apps/<app>/*.yaml` | name the image with no tag and no digest: `image: ghcr.io/org/app` |
-| `tests/static/check-images.sh` `PINS` dict | the verified table (18 entries now); must equal the `images:` block exactly |
+| `tests/static/check-images.sh` `PINS` dict | the verified table (19 entries now); must equal the `images:` block exactly |
 | `renovate.json` | bumps `newTag` and `digest` together (kustomize manager, weekly, grouped, never automerged) |
 
 `check-images.sh` fails when: an image is not `name:tag@sha256:<64hex>`; a rendered name is not in `PINS`; tag or digest differs from `PINS`; a `PINS` entry is never rendered; the `images:` block differs from `PINS` (names, tags, digests, count); any `.yaml`/`.yml` under `k8s/` other than `kustomization.yaml` has its own `image: ...@sha256:` line.

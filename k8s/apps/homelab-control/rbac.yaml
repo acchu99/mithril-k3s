@@ -1,0 +1,56 @@
+# Least privilege: read and scale ONLY the allowlisted app Deployments. No list/watch, no pod templates, no core infra.
+# Keep these resourceNames equal to SERVICES in server.py.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: homelab-control
+  namespace: lab
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: homelab-control
+  namespace: lab
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [gitea, jellyfin, headlamp, grafana, prometheus, beszel, ntfy, gatus, vaultwarden]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [gitea, jellyfin, headlamp, grafana, prometheus, beszel, ntfy, gatus, vaultwarden]
+    verbs: [get, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: homelab-control
+  namespace: ai
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [open-webui]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [open-webui]
+    verbs: [get, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: homelab-control
+  namespace: lab
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: homelab-control}
+subjects:
+  - {kind: ServiceAccount, name: homelab-control, namespace: lab}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: homelab-control
+  namespace: ai
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: homelab-control}
+subjects:
+  - {kind: ServiceAccount, name: homelab-control, namespace: lab}

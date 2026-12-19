@@ -8,7 +8,7 @@ What you get, in tiers `always | pause | ondemand | manual`:
 
 | Area | Apps |
 |---|---|
-| Dashboards and monitoring | Glance, Gatus, Beszel, Prometheus + Grafana (on demand), Headlamp |
+| Dashboards and monitoring | Glance (with a Service Controls page: per-app on/off toggles, [details](k8s/apps/homelab-control/README.md)), Gatus, Beszel, Prometheus + Grafana (on demand), Headlamp (tailnet-only, opens without a login prompt) |
 | AI | host Ollama (Vulkan by default) + Open WebUI on Postgres |
 | Git, identity, secrets | Gitea (GitHub mirror), Authelia + Caddy (optional edge SSO), Vaultwarden |
 | Network | AdGuard Home (tailnet DNS), ntfy push alerts, optional cloudflared tunnel |
@@ -175,6 +175,11 @@ lab status && lab urls
 `lab bootstrap` is idempotent and generates everything locally: random passwords and keys for Postgres, Gitea, Authelia, Grafana, Gatus and ntfy, the scoped kubeconfig used by the game watcher, the Beszel agent pairing, an Authelia argon2id and an AdGuard bcrypt hash (computed in a throwaway pod), a Gitea admin and mirror token, and the Ollama model pull. Values land in `~/.config/homelab/` as 0600 files (`credentials.env` has the logins) and are never printed or committed. Nothing in the repo carries a real secret; `tests/static/check-manifests.sh` fails on any literal secret in a manifest.
 
 Useful day-to-day: `lab pause` / `lab resume` (also automatic around games), `lab off [--hard]` / `lab on`, `lab up|down monitoring|media`, `lab limits`, `lab notify`, `lab headlamp-token`. `lab help` lists everything.
+
+Two optional conveniences ship in the tree:
+
+- **Service Controls** (Glance page, `/control/`): per-app on/off toggles and All On / All Off, served by `k8s/apps/homelab-control`. To also toggle host Ollama (persisting across reboots), run `sudo k8s/apps/homelab-control/host/install-ollama-ctl.sh` once. See [its README](k8s/apps/homelab-control/README.md).
+- **Headlamp opens without a login prompt.** An init container builds a kubeconfig from the `headlamp-admin-token` Secret (cluster-admin; the Kubernetes token controller fills it in, nothing is in git). That makes Headlamp's reachability the whole security boundary: keep it tailnet-only and never publish it through Cloudflare Tunnel. To get the prompt back, set `-in-cluster` in `k8s/apps/headlamp/deployment.yaml` and drop the init container; `lab headlamp-token` still mints a 24h token.
 
 ## 7. Optional: Cloudflare Tunnel + Access
 
