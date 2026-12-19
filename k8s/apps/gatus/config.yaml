@@ -57,6 +57,11 @@ endpoints:
     url: http://10.43.0.55:4466/
     interval: 60s
     conditions: ["[STATUS] == 200"]
+  - name: filebrowser
+    group: pause
+    url: http://filebrowser.lab.svc.cluster.local:8080/health
+    interval: 60s
+    conditions: ["[STATUS] == 200"]
 
   # ---- Phases 2-4: always tier (pages)
   - name: authelia

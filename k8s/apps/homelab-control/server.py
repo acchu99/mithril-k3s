@@ -41,6 +41,7 @@ SERVICES = {
     "ntfy": ("ntfy", [("lab", "deployments", "ntfy")]),
     "gatus": ("Gatus", [("lab", "deployments", "gatus")]),
     "vaultwarden": ("Vaultwarden", [("lab", "deployments", "vaultwarden")]),
+    "filebrowser": ("File Browser", [("lab", "deployments", "filebrowser")]),
 }
 ORDER = list(SERVICES) + ["ollama"]   # ollama = host systemd service via the ollama-ctl Unix socket
 PROTECTED = ["Glance", "homelab-control", "cloudflared", "Caddy", "Authelia", "Postgres", "CoreDNS", "AdGuard (host)"]

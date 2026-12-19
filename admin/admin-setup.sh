@@ -165,6 +165,9 @@ mkd /srv/lab/ollama/models ollama:ollama 0750
 mkd /srv/lab/gatus 1000:1000 0750
 mkd /srv/lab/ntfy 1000:1000 0750
 mkd /srv/lab/beszel 1000:1000 0750
+mkd /srv/lab/filebrowser root:root 0755
+mkd /srv/lab/filebrowser/database 1000:1000 0750   # File Browser DB (uid 1000)
+mkd /srv/lab/filebrowser/srv 1000:1000 0750        # file root; the owner bind-mounts chosen folders below it
 mkd /srv/lab/open-webui root:root 0700
 mkd /srv/lab/ollama-ctl root:65534 0750        # socket dir of the optional ollama-ctl bridge (k8s/apps/homelab-control/host)
 K3S_DATA=/srv/lab/k3s
