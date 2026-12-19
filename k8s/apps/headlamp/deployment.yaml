@@ -26,11 +26,64 @@ spec:
       enableServiceLinks: false
       automountServiceAccountToken: true
       serviceAccountName: headlamp
+      securityContext:
+        fsGroup: 1000
+      initContainers:
+        # Zero-prompt login: builds /headlamp-kubeconfig/config from the headlamp-admin token (cluster-admin), so
+        # whoever can reach Headlamp is cluster-admin. Safe only because Headlamp is tailnet-only (never publish it
+        # through Cloudflare Tunnel). The Secret is mounted only in this init container; the kubeconfig is a 0600 file
+        # in a memory-backed emptyDir. To get the login prompt back: -in-cluster in args and drop this init container.
+        - name: kubeconfig
+          image: postgres   # any already-pinned image with a POSIX shell; tag and digest come from k8s/kustomization.yaml
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -ec
+            - |
+              umask 077
+              CA=$(base64 -w0 /var/run/secrets/kubernetes.io/serviceaccount/ca.crt)
+              TOKEN=$(cat /headlamp-token/token)
+              cat > /headlamp-kubeconfig/config <<EOF
+              apiVersion: v1
+              kind: Config
+              clusters:
+              - name: main
+                cluster:
+                  server: https://kubernetes.default.svc:443
+                  certificate-authority-data: ${CA}
+              users:
+              - name: main
+                user:
+                  token: ${TOKEN}
+              contexts:
+              - name: main
+                context: {cluster: main, user: main}
+              current-context: main
+              EOF
+          resources:
+            requests: {memory: 16Mi, cpu: 5m}
+            limits: {memory: 64Mi, cpu: 100m}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: headlamp-token
+              mountPath: /headlamp-token
+              readOnly: true
+            - name: headlamp-kubeconfig
+              mountPath: /headlamp-kubeconfig
       containers:
         - name: headlamp
           image: ghcr.io/headlamp-k8s/headlamp
           imagePullPolicy: IfNotPresent
-          args: ["-in-cluster", "-plugins-dir=/headlamp/plugins"]
+          args: ["-kubeconfig=/headlamp-kubeconfig/config", "-plugins-dir=/headlamp/plugins"]
           ports:
             - name: http
               containerPort: 4466
@@ -63,3 +116,19 @@ spec:
             runAsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
+          volumeMounts:
+            - name: headlamp-kubeconfig
+              mountPath: /headlamp-kubeconfig
+              readOnly: true
+      volumes:
+        - name: headlamp-token
+          secret:
+            secretName: headlamp-admin-token
+            defaultMode: 0400
+            items:
+              - key: token
+                path: token
+        - name: headlamp-kubeconfig
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi

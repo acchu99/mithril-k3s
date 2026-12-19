@@ -9,7 +9,8 @@ spec:
   type: ClusterIP
   clusterIP: 10.43.0.50
   selector:
-    app.kubernetes.io/name: glance
+    # fronted by homelab-control (serves /control*, proxies the rest to the glance-backend Service)
+    app.kubernetes.io/name: homelab-control
   ports:
     - name: http
       port: 8080

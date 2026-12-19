@@ -166,6 +166,7 @@ mkd /srv/lab/gatus 1000:1000 0750
 mkd /srv/lab/ntfy 1000:1000 0750
 mkd /srv/lab/beszel 1000:1000 0750
 mkd /srv/lab/open-webui root:root 0700
+mkd /srv/lab/ollama-ctl root:65534 0750        # socket dir of the optional ollama-ctl bridge (k8s/apps/homelab-control/host)
 K3S_DATA=/srv/lab/k3s
 # server/db holds kine's sqlite: no copy-on-write on btrfs (only settable while the dir is empty)
 k3s_db_dir() {

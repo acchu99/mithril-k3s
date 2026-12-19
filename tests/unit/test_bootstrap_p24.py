@@ -7,9 +7,10 @@ from labmod import lab
 
 CP = lab.subprocess.CompletedProcess
 REPO = os.path.join(os.path.dirname(__file__), "..", "..")
-# Phase 1 Secrets made elsewhere in bootstrap (open-webui-secret, beszel-admin, ntfy-publisher) or by k8s itself
+# Phase 1 Secrets made elsewhere in bootstrap (open-webui-secret, beszel-admin, ntfy-publisher) or by k8s itself (service-account-token Secrets)
 BASE_SECRETS = {("open-webui-secret", "ai"): {"WEBUI_SECRET_KEY"}, ("beszel-admin", "lab"): {"USER_EMAIL", "USER_PASSWORD"},
-          ("ntfy-publisher", "lab"): {"NTFY_TOKEN"}, ("lab-pauser-token", "lab"): {"token", "ca.crt"}}
+          ("ntfy-publisher", "lab"): {"NTFY_TOKEN"}, ("lab-pauser-token", "lab"): {"token", "ca.crt"},
+          ("headlamp-admin-token", "lab"): {"token"}}   # service-account-token Secrets: the token controller fills them
 # admin-setup.sh step 20 accepts exactly this (keep the two in sync)
 BCRYPT = r"\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}"
 SAMPLE_BCRYPT = "$2b$10$" + "a" * 22 + "B" * 31

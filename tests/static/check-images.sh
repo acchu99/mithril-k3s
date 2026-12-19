@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Static check: every container and initContainer image that `kubectl kustomize k8s` renders is pinned as
-# name:tag@sha256:<64 hex>, and every (name, tag, digest) is exactly one of the 18 verified pins below (copied
+# name:tag@sha256:<64 hex>, and every (name, tag, digest) is exactly one of the 19 verified pins below (copied
 # verbatim from the Phases 2-4 image-digests table, resolved 2026-12-12 from the live registries).
 # Also: the images: list in k8s/kustomization.yaml is exactly that table,
 # every pin is used, and no manifest under k8s/ carries a digest of its own (kustomization.yaml is the one home).
@@ -24,6 +24,7 @@ PINS = {
     "henrygd/beszel": ("0.21.2", "sha256:b0be90bd4aee2993fde763032a5098ce4386fba43cfe5031ec017b8d9e8c97a2"),
     "twinproduction/gatus": ("v5.38.0", "sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415"),
     "binwiederhier/ntfy": ("v2.38.4", "sha256:921f9adcb8687d2e72904519b572f7dafdcba51fc37984d0df5466c88ec15559"),
+    "python": ("3.12.16-alpine", "sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc"),
     "ghcr.io/headlamp-k8s/headlamp": ("v0.46.0", "sha256:8a0ef97527544baa2b35825940ddf4db6e2d09c30cd5aa31fd269ff604cc8b75"),
     "postgres": ("17.12-alpine", "sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67"),
     "gitea/gitea": ("1.27.3-rootless", "sha256:1c17ecaead42eb3b5391553d8708103a4beb0e86edf5b9ebc1eb269c318845f2"),
