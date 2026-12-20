@@ -21,7 +21,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$HERE/homelab-backup-common"
 
 # What gets backed up, relative to /srv/lab in the snapshot. Missing ones (app not deployed yet) are skipped.
-SRV_PATHS="backups/pg beszel gatus ntfy open-webui gitea authelia vaultwarden adguardhome grafana"
+SRV_PATHS="backups/pg beszel filebrowser/database gatus ntfy open-webui gitea authelia vaultwarden adguardhome grafana"
 # Never backed up (bulky or re-creatable). Listed as excludes too, in case a parent path is ever added above.
 EXCLUDES=(
   "lab/ollama" "lab/k3s" "lab/k3s-old-*" "lab/prometheus" "lab/jellyfin" "lab/jellyfin-media" "lab/immich"

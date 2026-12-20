@@ -10,6 +10,7 @@ What you get, in tiers `always | pause | ondemand | manual`:
 |---|---|
 | Dashboards and monitoring | Glance (with a Service Controls page: per-app on/off toggles, [details](k8s/apps/homelab-control/README.md)), Gatus, Beszel, Prometheus + Grafana (on demand), Headlamp (tailnet-only, opens without a login prompt) |
 | AI | host Ollama (Vulkan by default) + Open WebUI on Postgres |
+| Files | File Browser (optional web file manager, tailnet-only, own login, [details](k8s/apps/filebrowser/README.md)) |
 | Git, identity, secrets | Gitea (GitHub mirror), Authelia + Caddy (optional edge SSO), Vaultwarden |
 | Network | AdGuard Home (tailnet DNS), ntfy push alerts, optional cloudflared tunnel |
 | Media and photos | Jellyfin (on demand, direct play only), Immich (staged, replicas 0) |

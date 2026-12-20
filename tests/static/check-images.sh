@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Static check: every container and initContainer image that `kubectl kustomize k8s` renders is pinned as
-# name:tag@sha256:<64 hex>, and every (name, tag, digest) is exactly one of the 19 verified pins below (copied
+# name:tag@sha256:<64 hex>, and every (name, tag, digest) is exactly one of the 20 verified pins below (copied
 # verbatim from the Phases 2-4 image-digests table, resolved 2026-12-12 from the live registries).
 # Also: the images: list in k8s/kustomization.yaml is exactly that table,
 # every pin is used, and no manifest under k8s/ carries a digest of its own (kustomization.yaml is the one home).
@@ -37,6 +37,7 @@ PINS = {
     "ghcr.io/immich-app/immich-server": ("v3.4.2", "sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd"),
     "ghcr.io/immich-app/postgres": ("14-vectorchord0.4.3-pgvectors0.2.0", "sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23"),
     "valkey/valkey": ("9.2.2", "sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91"),
+    "filebrowser/filebrowser": ("v2.63.23", "sha256:a469ea076d4a1b4b1d86a41d130f2f536cd9da996a2b1fb39c0d7635f9d89b9a"),
     "cloudflare/cloudflared": ("2026.12.0", "sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254"),
 }
 bad = []

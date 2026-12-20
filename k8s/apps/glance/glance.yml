@@ -23,6 +23,7 @@ pages:
                   - {title: AdGuard, url: "https://homelab.tailnet.ts.net:8450/"}
                   - {title: Grafana, url: "https://homelab.tailnet.ts.net:8451/"}
                   - {title: Vaultwarden, url: "https://homelab.tailnet.ts.net:8452/"}
+                  - {title: Drive (File Browser), url: "https://drive.example.com/"}
                   - {title: Tailscale machines, url: "https://login.tailscale.com/admin/machines"}
           - type: html
             source: |
@@ -41,6 +42,7 @@ pages:
               - {title: Headlamp, url: "https://homelab.tailnet.ts.net:8447/", check-url: "http://headlamp.lab.svc.cluster.local:4466/"}
               - {title: Gitea, url: "https://git.example.com/", check-url: "http://10.43.0.57:3000/api/healthz"}
               - {title: Jellyfin, url: "https://media.example.com/", check-url: "http://10.43.0.63:8096/health"}
+              - {title: File Browser, url: "https://drive.example.com/", check-url: "http://filebrowser.lab.svc.cluster.local:8080/health"}
           - type: iframe
             title: Service Controls
             source: /control/
