@@ -74,12 +74,12 @@ cd mithril-k3s   # clone anywhere; install-userland.sh records the path as LAB_R
 
 ### 2. Customize
 
-Placeholders are used everywhere (code, manifests, tests, docs) so one find-and-replace pass makes the repo yours and keeps the tests consistent. In the table below the MagicDNS placeholder is written with escaped dots; the literal text in the repo has plain dots.
+Placeholders are used everywhere (code, manifests, tests, docs) so one find-and-replace pass makes the repo yours and keeps the tests consistent:
 
 | Placeholder | Replace with | Where it matters |
 |---|---|---|
 | `YOUR_USER` | your Linux login (`id -un`) | `LAB_USER` in `admin/versions.env` and `admin/libexec/homelab-backup-common`; docs |
-| `homelab\.tailnet\.ts\.net` | your machine's MagicDNS name (`tailscale status --json \| jq -r '.Self.DNSName' \| sed 's/\.$//'`) | `TS_HOST`, every app base URL, Authelia and Caddy host headers, `lab.env` defaults |
+| `homelab.tailnet.ts.net` | your machine's MagicDNS name (`tailscale status --json \| jq -r '.Self.DNSName' \| sed 's/\.$//'`) | `TS_HOST`, every app base URL, Authelia and Caddy host headers, `lab.env` defaults |
 | `100.64.0.1` | your Tailscale IPv4 (`tailscale ip -4`) | `TS_IP` in `admin/versions.env` (AdGuard DNS bind, ufw), Gatus DNS probes |
 | `example.com` | your domain (only the optional Cloudflare names `home.`, `chat.`, `status.`, `git.`, `media.` use it) | Glance and Gatus links, Renovate, docs |
 | `YOUR_GITHUB_USER` | your GitHub user or org | `bin/gitea-mirror.sh` default owner, `renovate.json` |
@@ -94,7 +94,7 @@ A copy-pasteable pass (GNU sed; edit the five values):
 LAB=$(id -un)  GH=your-github-name  DOMAIN=example.com  TZNAME=Europe/Berlin
 FQDN=$(tailscale status --json | jq -r '.Self.DNSName' | sed 's/\.$//')  TSIP=$(tailscale ip -4 | head -1)
 
-git grep -lIz -e YOUR_USER -e YOUR_GITHUB_USER -e 'homelab\.tailnet\.ts\.net' -e 100.64.0.1 -e example.com -e America/New_York \
+git grep -lIz -e YOUR_USER -e YOUR_GITHUB_USER -e homelab.tailnet.ts.net -e 100.64.0.1 -e example.com -e America/New_York \
     -- . ':!README.md' | xargs -0 sed -i \
   -e "s/YOUR_USER/$LAB/g" -e "s/YOUR_GITHUB_USER/$GH/g" \
   -e "s/homelab\.tailnet\.ts\.net/$FQDN/g" -e "s/100\.64\.0\.1\b/$TSIP/g" \
